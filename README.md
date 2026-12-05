@@ -1,31 +1,16 @@
 # Layout Sounds (`layout_sounds`)
 
-A zero-latency, event-driven Linux daemon that plays distinct keyboard
-click sounds depending on your active keyboard layout—seamlessly
-bridging **X11 (`setxkbmap` / `xxkb`)**, **i3wm**, and **Emacs Quail**
-input methods.
+A zero-latency, zero-bloat, event-driven Linux daemon that plays distinct keyboard click sounds depending on your active keyboard layout—seamlessly bridging **X11 (`setxkbmap` / `xxkb`)**, **i3wm / Openbox / Cinnamon**, and **Emacs Quail** input methods.
 
 ## Features
 
-* **Layout-Specific Audio Feedback:** Plays different pre-loaded `.wav`
-  sounds for English/Esperanto (`en.wav`), Russian (`ru.wav`), and Emacs
-  Esperanto Quail (`eo.wav`).
-* **Zero-Subprocess Audio Playback:** Pre-loads `.wav` waveforms into RAM
-  via `pygame.mixer` and `numpy` with individualized per-language volume
-  scaling—no external processes spawned per keystroke.
-* **Event-Driven & Zero Disk Wear:** Uses Linux `evdev` + `selectors` for
-  hardware key capture, `libX11` (`ctypes`) for instant XKB group reads,
-  and kernel `inotify` watching `/dev/shm` (RAM disk) for Emacs input
-  method changes.
-* **Smart Emacs + i3wm Integration:**
-  * Automatically disables `Shift+CapsLock` X11 layout switching while
-    Emacs is focused so it never clashes with Quail.
-  * Resets X11 back to the base Latin group (`Group 0`) when entering
-    Emacs while letting `xxkb` preserve per-window Russian states across
-    all other windows.
-* **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`,
-  `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`) and arrow keys so
-  that only typing keys produce sound.
+* **Layout-Specific Audio Feedback:** Plays distinct pre-loaded `.wav` sounds for English/Esperanto (`en.wav`), Russian (`ru.wav`), and Emacs Esperanto Quail (`eo.wav`).
+* **Zero-Bloat, Zero-Subprocess Audio:** Pre-loads and volume-scales `.wav` waveforms directly in RAM using Python's standard library (`wave`, `audioop`) and `libpulse-simple` via `ctypes`—no heavy multimedia dependencies (`pygame`, `numpy`) and no external processes spawned per keystroke.
+* **Event-Driven & Zero Disk Wear:** Uses Linux `evdev` + `selectors` for hardware key capture, `libX11` (`ctypes`) for instant XKB group reads, and kernel `inotify` watching `/dev/shm` (RAM disk) for Emacs input method changes.
+* **Universal EWMH + Emacs Quail Integration:**
+  * Uses `xprop -spy` on `_NET_ACTIVE_WINDOW` so it works identically across **i3wm**, **Openbox**, **Linux Mint Cinnamon**, **XFCE**, and **MATE**.
+  * Automatically disables `Shift+CapsLock` X11 layout switching and resets X11 back to the base Latin group (`Group 0`) while Emacs is focused so it never clashes with Quail, while letting `xxkb` preserve per-window Russian states across all other windows.
+* **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`, `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`) and arrow keys so only typing keys produce sound.
 
 ---
 
@@ -36,8 +21,8 @@ input methods.
 │  Physical/USB KB  │ ─────────────────────────► │                              │
 └───────────────────┘                            │                              │
                                                  │       layout_sounds.py       │
-┌───────────────────┐     i3 IPC (focus events)  │                              │     pygame.mixer (RAM)
-│       i3wm        │ ─────────────────────────► │  • Toggles XKB switch opts   │ ───────────────────────► PulseAudio / PipeWire
+┌───────────────────┐     EWMH (_NET_ACTIVE)     │                              │    libpulse-simple (RAM)
+│ i3/Openbox/Mint   │ ─────────────────────────► │  • Toggles XKB switch opts   │ ─────────────────────────► PulseAudio / PipeWire
 └───────────────────┘                            │  • Reads XKB group (libX11)  │
                                                  │  • Watches /dev/shm/emacs_im │
 ┌───────────────────┐     writes to /dev/shm     │                              │
@@ -49,13 +34,12 @@ input methods.
 
 ## Requirements
 
-* **OS / WM:** Linux (tested on Linux Mint 21 + i3wm under X11)
-* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `pulseaudio` or
-  `pipewire-pulse`, `xxkb` (optional, for per-window X11 layout memory)
-* **Python 3 Packages:**
+* **OS / WM:** Linux under X11 (tested on Linux Mint with i3wm, Openbox)
+* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `x11-utils` (`xprop`), `libpulse0` (`libpulse-simple.so.0`), and `xxkb` (optional, for per-window X11 layout memory)
+* **Python 3 Dependency (`~200 KB`):**
   ```bash
   sudo apt update
-  sudo apt install -y python3-evdev python3-pygame python3-numpy
+  sudo apt install -y python3-evdev
   ```
 
 ---
@@ -72,23 +56,34 @@ sudo usermod -aG input $USER
 *(Log out and log back in—or reboot—for the group membership to take effect).*
 
 ### 2. Prepare Sound Files
-Place three short `.wav` files (ideally 15–30 ms) in `~/Music/kb_sounds/`:
+Place three short 16-bit PCM `.wav` files (ideally 15–30 ms) in `~/Music/kb_sounds/`:
 
 * `~/Music/kb_sounds/en.wav`
 * `~/Music/kb_sounds/ru.wav`
 * `~/Music/kb_sounds/eo.wav`
 
-*(Optional: Generate minimal synthesized clicks with `sox`:)*
+### Option A: Generate Minimal Synthesized Clicks (`sox`)
+If you do not have custom `.wav` samples yet, you can generate clean 16-bit PCM clicks using `sox` (`sudo apt install -y sox`):
+
 ```bash
 mkdir -p ~/Music/kb_sounds
-sox -n -r 44100 -c 1 ~/Music/kb_sounds/en.wav synth 0.015 sine 1200 fade 0 0.015 0.010
-sox -n -r 44100 -c 1 ~/Music/kb_sounds/ru.wav synth 0.020 sine 550 fade 0 0.020 0.015
-sox -n -r 44100 -c 1 ~/Music/kb_sounds/eo.wav synth 0.018 sine 850 fade 0 0.018 0.012
+sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/en.wav synth 0.015 sine 1200 fade 0 0.015 0.010
+sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/ru.wav synth 0.020 sine 550 fade 0 0.020 0.015
+sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/eo.wav synth 0.018 sine 850 fade 0 0.018 0.012
+```
+
+#### Option B: Convert Existing `.wav` Files to Standard 16-Bit PCM
+Python's built-in `wave` module only supports standard PCM WAV headers (`format 1`). If your `.wav` files use `WAVE_FORMAT_EXTENSIBLE` (in order to avoid `wave.Error: unknown format: 65534`) or 24-bit/32-bit float audio, convert them with `sox` or `ffmpeg`:
+
+```bash
+cd ~/Music/kb_sounds
+for f in en ru eo; do
+    sox "\${f}.wav" -b 16 -e signed-integer "\${f}_pcm.wav" && mv "\({f}_pcm.wav" "\){f}.wav"
+done
 ```
 
 ### 3. Install the Daemon Script
-Save the daemon script to `~/.local/bin/layout_sounds.py` and make it
-executable:
+Save the daemon script to `~/.local/bin/layout_sounds.py` and make it executable:
 
 ```bash
 mkdir -p ~/.local/bin
@@ -181,6 +176,7 @@ launching via Startup Applications (or create the .desktop autostart
 files below):
 
 3.1.1. XKB Layout & Options (`~/.config/autostart/xkb-custom.desktop`):
+Create ~/.config/autostart/xkb-custom.desktop:
 ```ini
 [Desktop Entry]
 Type=Application
@@ -192,6 +188,7 @@ X-GNOME-Autostart-enabled=true
 ones. You can use those more elaborate settings as well, if you wish.)
 
 3.1.2. Layout Sounds Daemon (`~/.config/autostart/layout-sounds.desktop`):
+Create ~/.config/autostart/layout-sounds.desktop:
 ```ini
 [Desktop Entry]
 Type=Application
@@ -200,8 +197,8 @@ Exec=sh -c "pkill -x layout_sounds.py; ~/.local/bin/layout_sounds.py"
 X-GNOME-Autostart-enabled=true
 ```
 (Note: Cinnamon manages multiple keyboard layouts natively in
-System Settings → Keyboard → Layouts, so xxkb is usually unnecessary
-under Cinnamon—disable Cinnamon's built-in layout indicator if you
+System **Settings → Keyboard → Layouts**, so xxkb is usually unnecessary
+under Cinnamon — disable Cinnamon's built-in layout indicator if you
 prefer managing layouts strictly via setxkbmap).
 
 ##### 3.2. Toggle Hotkey in Cinnamon
@@ -238,14 +235,14 @@ Broadcast active Quail input method changes (C-\) to /dev/shm/emacs_im in RAM:
 
 ## Customization
 
-• **Volume Levels:** Edit the `VOLUMES` dictionary in `layout_sounds.py`
-  (0.02 = subtle, 0.05 = soft, 0.15 = prominent).
-• **Ignored Keys:** Add or remove `evdev.ecodes.KEY_*` constants
-  in `IGNORED_KEYS` to silence additional keys (e.g., `KEY_SPACE,
-  KEY_BACKSPACE, KEY_TAB, KEY_ESC`). 
-• **Custom Quail Method Names:** Update `resolve_emacs_key()` if you use
-  custom Quail input methods whose names do not contain "russian",
-  "cyrillic", or "esperanto".
+ * **Volume Levels:** Edit the `VOLUMES` dictionary in `layout_sounds.py`
+   (0.02 = subtle, 0.05 = soft, 0.15 = prominent).
+ * **Ignored Keys:** Add or remove `evdev.ecodes.KEY_*` constants
+   in `IGNORED_KEYS` to silence additional keys (e.g., `KEY_SPACE,
+   KEY_BACKSPACE, KEY_TAB, KEY_ESC`). 
+ * **Custom Quail Method Names:** Update `resolve_emacs_key()` if you use
+   custom Quail input methods whose names do not contain "russian",
+   "cyrillic", or "esperanto".
 
 The user-configurable settings are marked with # CUSTOMIZE: in the code blocks above:
 

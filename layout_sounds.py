@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
+import audioop
 import ctypes
-import json
 import os
 import selectors
 import struct
 import subprocess
 import threading
+import wave
 import evdev
 from evdev import ecodes
 
 os.environ.setdefault("DISPLAY", ":0")
 
+# --- CUSTOMIZABLE PARAMETERS ---
 EN_SOUND = os.path.expanduser("~/Music/kb_sounds/en.wav")
 RU_SOUND = os.path.expanduser("~/Music/kb_sounds/ru.wav")
 EO_SOUND = os.path.expanduser("~/Music/kb_sounds/eo.wav")
+
 EMACS_IM_DIR = "/dev/shm"
 EMACS_IM_NAME = "emacs_im"
 EMACS_IM_FILE = os.path.join(EMACS_IM_DIR, EMACS_IM_NAME)
+
+# Individualized linear amplitude scaling (0.02 = subtle, 0.05 = soft, 0.15 = prominent)
+VOLUMES = {
+    "en": 0.10,  # Adjust English volume
+    "ru": 0.13,  # Adjust Russian volume
+    "eo": 0.15,  # Adjust Esperanto volume
+}
 
 BASE_OPTS = "grp_led:scroll,lv3:ralt_switch,altgr:latch,compose:sclk"
 NORMAL_OPTS = f"grp:shift_caps_switch,{BASE_OPTS}"
@@ -39,42 +49,52 @@ IGNORED_KEYS = {
     ecodes.KEY_RIGHT,
 }
 
-# --- 1. Initialize pygame.mixer (force PulseAudio & wait for boot readiness) ---
-import time
-os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
-os.environ["SDL_AUDIODRIVER"] = "pulseaudio"
-import pygame
+# --- 1. Zero-bloat PulseAudio Simple API playback (pre-loaded & scaled in RAM) ---
+pa = ctypes.cdll.LoadLibrary("libpulse-simple.so.0")
 
-while True:
-    try:
-        pygame.mixer.init()
-        break
-    except pygame.error:
-        time.sleep(0.5)
-# Set Sound volume:
-import numpy as np
-VOLUMES = {
-    "en": 0.10,  # Adjust English volume
-    "ru": 0.30,  # Adjust Russian volume
-    "eo": 0.30,  # Adjust Esperanto volume
-}
+class PASampleSpec(ctypes.Structure):
+    _fields_ = [
+        ("format", ctypes.c_int),
+        ("rate", ctypes.c_uint32),
+        ("channels", ctypes.c_uint8),
+    ]
 
-def load_quiet_sound(path, scale):
-    snd = pygame.mixer.Sound(path)
-    arr = pygame.sndarray.array(snd)
-    scaled = np.round(arr.astype(np.float32) * scale).astype(arr.dtype)
-    return pygame.sndarray.make_sound(scaled)
+PA_SAMPLE_S16LE = 3
+PA_STREAM_PLAYBACK = 1
+pa.pa_simple_new.restype = ctypes.c_void_p
+
+def load_scaled_wav(path, scale):
+    with wave.open(path, "rb") as wf:
+        channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        rate = wf.getframerate()
+        frames = wf.readframes(wf.getnframes())
+    scaled_frames = audioop.mul(frames, sampwidth, scale)
+    return (rate, channels, scaled_frames)
 
 SOUNDS = {
-    "en": load_quiet_sound(EN_SOUND, VOLUMES["en"]),
-    "ru": load_quiet_sound(RU_SOUND, VOLUMES["ru"]),
-    "eo": load_quiet_sound(EO_SOUND, VOLUMES["eo"]),
+    "en": load_scaled_wav(EN_SOUND, VOLUMES["en"]),
+    "ru": load_scaled_wav(RU_SOUND, VOLUMES["ru"]),
+    "eo": load_scaled_wav(EO_SOUND, VOLUMES["eo"]),
 }
 
-def play_sound(key):
-    SOUNDS[key].play()
+def _play_worker(rate, channels, frames):
+    spec = PASampleSpec(PA_SAMPLE_S16LE, rate, channels)
+    err = ctypes.c_int()
+    stream = pa.pa_simple_new(
+        None, b"layout_sounds", PA_STREAM_PLAYBACK, None,
+        b"keypress", ctypes.byref(spec), None, None, ctypes.byref(err)
+    )
+    if stream:
+        pa.pa_simple_write(ctypes.c_void_p(stream), frames, len(frames), ctypes.byref(err))
+        pa.pa_simple_drain(ctypes.c_void_p(stream), ctypes.byref(err))
+        pa.pa_simple_free(ctypes.c_void_p(stream))
 
-# --- 2. Initialize libX11 for instantaneous XKB group reads ---
+def play_sound(key):
+    rate, channels, frames = SOUNDS[key]
+    threading.Thread(target=_play_worker, args=(rate, channels, frames), daemon=True).start()
+
+# --- 2. Direct libX11 binding for instantaneous XKB group reads/writes ---
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
 display_ptr = x11.XOpenDisplay(None)
@@ -175,8 +195,7 @@ def watch_active_window():
         if "#" not in line:
             continue
         win_id = line.split("#", 1)[1].strip()
-        win_class = get_window_class(win_id)
-        emacs_focused = "emacs" in win_class
+        emacs_focused = "emacs" in get_window_class(win_id)
 
         if emacs_focused != was_emacs:
             set_xkb_options(BASE_OPTS if emacs_focused else NORMAL_OPTS)
