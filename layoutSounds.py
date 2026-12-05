@@ -78,23 +78,33 @@ def load_scaled_wav(path, scale):
     scaled = array.array("h", (int(s * scale) for s in samples))
     return (rate, channels, scaled.tobytes())
 
-SOUNDS = {
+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SOUNDS = {
     "en": load_scaled_wav(EN_SOUND, VOLUMES["en"]),
     "ru": load_scaled_wav(RU_SOUND, VOLUMES["ru"]),
     "eo": load_scaled_wav(EO_SOUND, VOLUMES["eo"]),
 }
 
+_stream_lock = threading.Lock()
+_streams = {}
+
+def _get_stream(rate, channels):
+    key = (rate, channels)
+    if key not in _streams:
+        spec = PASampleSpec(PA_SAMPLE_S16LE, rate, channels)
+        err = ctypes.c_int()
+        st = pa.pa_simple_new(
+            None, b"layout_sounds", PA_STREAM_PLAYBACK, None,
+            b"keypress", ctypes.byref(spec), None, None, ctypes.byref(err)
+        )
+        _streams[key] = ctypes.c_void_p(st) if st else None
+    return _streams[key]
+
 def _play_worker(rate, channels, frames):
-    spec = PASampleSpec(PA_SAMPLE_S16LE, rate, channels)
-    err = ctypes.c_int()
-    stream = pa.pa_simple_new(
-        None, b"layoutSounds", PA_STREAM_PLAYBACK, None,
-        b"keypress", ctypes.byref(spec), None, None, ctypes.byref(err)
-    )
-    if stream:
-        pa.pa_simple_write(ctypes.c_void_p(stream), frames, len(frames), ctypes.byref(err))
-        pa.pa_simple_drain(ctypes.c_void_p(stream), ctypes.byref(err))
-        pa.pa_simple_free(ctypes.c_void_p(stream))
+    with _stream_lock:
+        st = _get_stream(rate, channels)
+        if st:
+            err = ctypes.c_int()
+            pa.pa_simple_write(st, frames, len(frames), ctypes.byref(err))
 
 def play_sound(key):
     rate, channels, frames = SOUNDS[key]
@@ -188,20 +198,37 @@ def get_window_class(win_id):
     except Exception:
         return ""
 
+
+def get_window_class(win_id):
+    if not win_id or not win_id.startswith("0x") or win_id == "0x0":
+        return ""
+    try:
+        out = subprocess.check_output(
+            ["xprop", "-notype", "-id", win_id, "WM_CLASS"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return out.lower()
+    except Exception:
+        return ""
+
 def watch_active_window():
     global emacs_focused
     proc = subprocess.Popen(
-        ["xprop", "-spy", "-root", "_NET_ACTIVE_WINDOW"],
+        ["xprop", "-spy", "-notype", "-root", "_NET_ACTIVE_WINDOW"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
     )
     was_emacs = None
     for line in proc.stdout:
-        # Line format: "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1a00003"
-        if "#" not in line:
+        # Clean format with -notype: "_NET_ACTIVE_WINDOW = 0x1a00003"
+        if "=" not in line:
             continue
-        win_id = line.split("#", 1)[1].strip()
+        win_id = line.split("=", 1)[1].strip()
+        if not win_id.startswith("0x") or win_id == "0x0":
+            continue
+
         emacs_focused = "emacs" in get_window_class(win_id)
 
         if emacs_focused != was_emacs:
@@ -210,6 +237,7 @@ def watch_active_window():
                 x11.XkbLockGroup(display, 0x0100, 0)
                 x11.XFlush(display)
             was_emacs = emacs_focused # [Endnote]
+
 
 def check_x11_is_russian():
     state = XkbStateRec()
