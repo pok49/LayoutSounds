@@ -116,13 +116,15 @@ Shift+CapsLock for Russian, Scroll Lock LED as Russian indicator, and
 Scroll Lock key as Compose), start xxkb, and bind $mod+F12 to toggle
 typing sounds on/off.
 
-# Initial XKB layout and options
 #### 2.1. i3wm (`~/.config/i3/config`)
+**Note/** In some settings below the `epo` layout is my layout from
+<https://github.com/pok49/xkb-epo>. You’d probably rather use
+`us` or e.g. `za` — these will work just as well.
 ```bash
 # CUSTOMIZE: Adjust layouts, variants, and options (e.g., compose:prsc or compose:sclk)
 exec --no-startup-id setxkbmap \
-    -layout "epo,ru" \
-    -variant ",phonetic" \
+    -layout "epo,ru" \         # you may prefer "us,ru" or "za,ru"
+    -variant ",phonetic" \     # remove it if you prefer russian-computer
     -option "" \
     -option "grp:shift_caps_switch,grp_led:scroll,lv3:ralt_switch,altgr:latch,compose:sclk"
 
@@ -144,8 +146,7 @@ on login, so trailing `&` symbols are required for background daemons:
 ```bash
 # CUSTOMIZE: Adjust layouts, variants, and options (e.g., compose:prsc or compose:sclk)
 setxkbmap \
-    -layout "epo,ru" \
-    -variant ",phonetic" \
+    -layout "us,ru" \
     -option "" \
     -option "grp:shift_caps_switch,grp_led:scroll,lv3:ralt_switch,altgr:latch,compose:sclk"
 
@@ -184,7 +185,7 @@ files below):
 [Desktop Entry]
 Type=Application
 Name=Custom XKB Layout
-Exec=sh -c "sleep 2 && setxkbmap -layout 'epo,ru' -option '' -option 'grp:shift_caps_switch'"
+Exec=sh -c "sleep 2 && setxkbmap -layout 'za,ru' -option '' -option 'grp:shift_caps_switch'"
 X-GNOME-Autostart-enabled=true
 ```
 (This is a simplified setxkbmap setting as compared to the above VM
@@ -248,13 +249,13 @@ Broadcast active Quail input method changes (C-\) to /dev/shm/emacs_im in RAM:
 
 The user-configurable settings are marked with # CUSTOMIZE: in the code blocks above:
 
-Parameter	  Location			Default				Common Alternatives
----------         --------        		-------         		-------------------
-Compose Key	  BASE_OPTS, i3/config		compose:sclk (Scroll Lock)	compose:menu
-Layouts&Variants  set_xkb_options(), i3/config	"epo,ru" / ",phonetic"	        "us,ru" / "," (Standard QWERTY + ЙЦУКЕН)
-Layout Switchers  NORMAL_OPTS, i3/config	grp:shift_caps_switch	        grp:alt_shift_toggle, grp:caps_toggle, grp:win_space_toggle
-LED Indicator	  BASE_OPTS, i3/config	        grp_led:scroll (ScrollLock LED)	grp_led:caps, grp_led:num
-Volume Levels	  VOLUMES in layout_sounds.py	0.03 – 0.05	                0.01 (barely audible) to 0.20 (loud)
-Silent Keys	  IGNORED_KEYS in layout_sounds.py	Modifiers + Arrow keys	Add KEY_SPACE, KEY_BACKSPACE, KEY_TAB, KEY_ESC
-Emacs Quail Names resolve_emacs_key()	        "russian", "cyrillic", "esperanto" Add custom method substrings (e.g., "rfc1345")
-Mute Hotkey	  ~/.config/i3/config	        $mod+F12	                $mod+Shift+m, XF86AudioMute
+| Parameter	  | Location			| Default			| Common Alternatives
+| :--------       | :-------        		| :------         		| :------------------
+| Compose Key	  | BASE_OPTS, i3/config	| compose:sclk (Scroll Lock)	| compose:menu
+| Layouts&Variants| set_xkb_options(), i3/config | "epo,ru" / ",phonetic"	| "us,ru" / "," (Standard QWERTY + ЙЦУКЕН)
+| Layout Switchers| NORMAL_OPTS, i3/config	| grp:shift_caps_switch	        | grp:alt_shift_toggle, grp:caps_toggle, grp:win_space_toggle
+| LED Indicator	  | BASE_OPTS, i3/config	| grp_led:scroll (ScrollLock LED) | grp_led:caps, grp_led:num
+| Volume Levels	  | VOLUMES in layout_sounds.py	| 0.03 – 0.05	                | 0.01 (barely audible) to 0.20 (loud)
+| Silent Keys	  | IGNORED_KEYS in layout_sound | s.py	Modifiers + Arrow keys	| Add KEY_SPACE, KEY_BACKSPACE, KEY_TAB, KEY_ESC
+| Emacs Quail Names | resolve_emacs_key()	| "russian", "cyrillic", "esperanto" | Add custom method substrings (e.g., "rfc1345")
+| Mute Hotkey	  | ~/.config/i3/config	        | $mod+F12	                | $mod+Shift+m, XF86AudioMute
