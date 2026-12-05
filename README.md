@@ -1,4 +1,4 @@
-# Layout Sounds (`layout_sounds`)
+# Layout Sounds (`layoutSounds`)
 
 A zero-latency, zero-bloat, event-driven Linux daemon that plays distinct keyboard click sounds depending on your active keyboard layout—seamlessly bridging **X11 (`setxkbmap` / `xxkb`)**, **i3wm / Openbox / Cinnamon**, and **Emacs Quail** input methods.
 
@@ -20,7 +20,7 @@ A zero-latency, zero-bloat, event-driven Linux daemon that plays distinct keyboa
 ┌───────────────────┐     evdev (/dev/input)     ┌──────────────────────────────┐
 │  Physical/USB KB  │ ─────────────────────────► │                              │
 └───────────────────┘                            │                              │
-                                                 │       layout_sounds.py       │
+                                                 │       layoutSounds.py       │
 ┌───────────────────┐     EWMH (_NET_ACTIVE)     │                              │    libpulse-simple (RAM)
 │ i3/Openbox/Mint   │ ─────────────────────────► │  • Toggles XKB switch opts   │ ─────────────────────────► PulseAudio / PipeWire
 └───────────────────┘                            │  • Reads XKB group (libX11)  │
@@ -83,11 +83,11 @@ done
 ```
 
 ### 3. Install the Daemon Script
-Save the daemon script to `~/.local/bin/layout_sounds.py` and make it executable:
+Save the daemon script to `~/.local/bin/layoutSounds.py` and make it executable:
 
 ```bash
 mkdir -p ~/.local/bin
-chmod +x ~/.local/bin/layout_sounds.py
+chmod +x ~/.local/bin/layoutSounds.py
 ```
 ## Configuration
 ### 1. xxkb (`~/.xxkbrc`)
@@ -126,11 +126,11 @@ exec --no-startup-id setxkbmap \
 # Per-window layout manager
 exec --no-startup-id sh -c "sleep 1 && xxkb"
 
-# Start Layout Sounds daemon (restarts cleanly on $mod+Shift+r)
-exec_always --no-startup-id sh -c "pkill -x layout_sounds.py; ~/.local/bin/layout_sounds.py"
+# Start LayoutSounds daemon (restarts cleanly on $mod+Shift+r)
+exec_always --no-startup-id sh -c "pkill -x layoutSounds.py; ~/.local/bin/layoutSounds.py"
 
 # CUSTOMIZE: Change $mod+F12 to your preferred mute/unmute hotkey
-bindsym $mod+F12 exec --no-startup-id sh -c "pkill -x layout_sounds.py || ~/.local/bin/layout_sounds.py"
+bindsym $mod+F12 exec --no-startup-id sh -c "pkill -x layoutSounds.py || ~/.local/bin/layoutSounds.py"
 ```
 
 #### 2.2. Openbox
@@ -148,8 +148,8 @@ setxkbmap \
 # Per-window layout manager
 (sleep 1 && xxkb) &
 
-# Start Layout Sounds daemon
-(pkill -x layout_sounds.py; ~/.local/bin/layout_sounds.py) &
+# Start LayoutSounds daemon
+(sleep 2 && pkill -x layoutSounds.py; ~/.local/bin/layoutSounds.py) &
 ```
 ##### 2.2.2. Toggle Hotkey in Openbox (`~/.config/openbox/rc.xml`)
 Inside the <keyboard> section of `~/.config/openbox/rc.xml`, add a
@@ -158,7 +158,7 @@ Inside the <keyboard> section of `~/.config/openbox/rc.xml`, add a
 <!-- CUSTOMIZE: Change W-F12 to your preferred mute/unmute hotkey -->
 <keybind key="W-F12">
   <action name="Execute">
-    <command>sh -c "pkill -x layout_sounds.py || ~/.local/bin/layout_sounds.py"</command>
+    <command>sh -c "pkill -x layoutSounds.py || ~/.local/bin/layoutSounds.py"</command>
   </action>
 </keybind>
 ```
@@ -187,13 +187,13 @@ X-GNOME-Autostart-enabled=true
 (This is a simplified setxkbmap setting as compared to the above VM
 ones. You can use those more elaborate settings as well, if you wish.)
 
-3.1.2. Layout Sounds Daemon (`~/.config/autostart/layout-sounds.desktop`):
-Create ~/.config/autostart/layout-sounds.desktop:
+3.1.2. LayoutSounds Daemon (`~/.config/autostart/layoutSounds.desktop`):
+Create ~/.config/autostart/layoutSounds.desktop:
 ```ini
 [Desktop Entry]
 Type=Application
-Name=Layout Sounds
-Exec=sh -c "pkill -x layout_sounds.py; ~/.local/bin/layout_sounds.py"
+Name=LayoutSounds
+Exec=sh -c "pkill -x layoutSounds.py; ~/.local/bin/layoutSounds.py"
 X-GNOME-Autostart-enabled=true
 ```
 (Note: Cinnamon manages multiple keyboard layouts natively in
@@ -205,9 +205,9 @@ prefer managing layouts strictly via setxkbmap).
 
  1. Open **System Settings → Keyboard → Shortcuts → Custom Shortcuts**.
  2. Click **Add custom shortcut**.
- 3. Set **Name** to Toggle Layout Sounds and **Command** to:
+ 3. Set **Name** to Toggle LayoutSounds and **Command** to:
     ```bash
-    sh -c "pkill -x layout_sounds.py || ~/.local/bin/layout_sounds.py"
+    sh -c "pkill -x layoutSounds.py || ~/.local/bin/layoutSounds.py"
     ```
  4. Click the newly added entry under **Keyboard bindings** and press
     **Super+F12** (or your preferred key combination).
@@ -235,7 +235,7 @@ Broadcast active Quail input method changes (C-\) to /dev/shm/emacs_im in RAM:
 
 ## Customization
 
- * **Volume Levels:** Edit the `VOLUMES` dictionary in `layout_sounds.py`
+ * **Volume Levels:** Edit the `VOLUMES` dictionary in `layoutSounds.py`
    (0.02 = subtle, 0.05 = soft, 0.15 = prominent).
  * **Ignored Keys:** Add or remove `evdev.ecodes.KEY_*` constants
    in `IGNORED_KEYS` to silence additional keys (e.g., `KEY_SPACE,
@@ -249,10 +249,10 @@ The user-configurable settings are marked with # CUSTOMIZE: in the code blocks a
 | Parameter	  | Location			| Default			| Common Alternatives
 | :--------       | :-------        		| :------         		| :------------------
 | Compose Key	  | BASE_OPTS, i3/config	| compose:sclk (Scroll Lock)	| compose:menu
-| Layouts&Variants| set_xkb_options(), i3/config | "epo,ru" / ",phonetic"	| "us,ru" / "," (Standard QWERTY + ЙЦУКЕН)
+| Layouts&Variants| set_xkb_options(), i3/config | "epo,ru" / ",phonetic"	| "us,ru" / "," (Standard QWERTY+ЙЦУКЕН)
 | Layout Switchers| NORMAL_OPTS, i3/config	| grp:shift_caps_switch	        | grp:alt_shift_toggle, grp:caps_toggle, grp:win_space_toggle
 | LED Indicator	  | BASE_OPTS, i3/config	| grp_led:scroll (ScrollLock LED) | grp_led:caps, grp_led:num
-| Volume Levels	  | VOLUMES in layout_sounds.py	| 0.03 – 0.05	                | 0.01 (barely audible) to 0.20 (loud)
+| Volume Levels	  | VOLUMES in layoutSounds.py	| 0.03 – 0.05	                | 0.01 (barely audible) to 0.20 (loud)
 | Silent Keys	  | IGNORED_KEYS in layout_sound | s.py	Modifiers + Arrow keys	| Add KEY_SPACE, KEY_BACKSPACE, KEY_TAB, KEY_ESC
 | Emacs Quail Names | resolve_emacs_key()	| "russian", "cyrillic", "esperanto" | Add custom method substrings (e.g., "rfc1345")
 | Mute Hotkey	  | ~/.config/i3/config	        | $mod+F12	                | $mod+Shift+m, XF86AudioMute

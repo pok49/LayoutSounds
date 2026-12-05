@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import audioop
+import array
 import ctypes
 import os
 import selectors
@@ -69,8 +69,14 @@ def load_scaled_wav(path, scale):
         sampwidth = wf.getsampwidth()
         rate = wf.getframerate()
         frames = wf.readframes(wf.getnframes())
-    scaled_frames = audioop.mul(frames, sampwidth, scale)
-    return (rate, channels, scaled_frames)
+
+    if sampwidth != 2:
+        raise ValueError(f"Expected 16-bit WAV (sampwidth=2), got {sampwidth}")
+
+    samples = array.array("h")  # 'h' = signed 16-bit integer
+    samples.frombytes(frames)
+    scaled = array.array("h", (int(s * scale) for s in samples))
+    return (rate, channels, scaled.tobytes())
 
 SOUNDS = {
     "en": load_scaled_wav(EN_SOUND, VOLUMES["en"]),
@@ -82,7 +88,7 @@ def _play_worker(rate, channels, frames):
     spec = PASampleSpec(PA_SAMPLE_S16LE, rate, channels)
     err = ctypes.c_int()
     stream = pa.pa_simple_new(
-        None, b"layout_sounds", PA_STREAM_PLAYBACK, None,
+        None, b"layoutSounds", PA_STREAM_PLAYBACK, None,
         b"keypress", ctypes.byref(spec), None, None, ctypes.byref(err)
     )
     if stream:
@@ -96,6 +102,7 @@ def play_sound(key):
 
 # --- 2. Direct libX11 binding for instantaneous XKB group reads/writes ---
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XInitThreads()
 x11.XOpenDisplay.restype = ctypes.c_void_p
 display_ptr = x11.XOpenDisplay(None)
 if not display_ptr:
@@ -227,19 +234,20 @@ selector = selectors.DefaultSelector()
 for kb in get_keyboards():
     selector.register(kb, selectors.EVENT_READ)
 
-while True:
-    for key, _ in selector.select():
-        for event in key.fileobj.read():
-            if event.type == ecodes.EV_KEY and event.value == 1:
-                if event.code in IGNORED_KEYS:
-                    continue
+try:
+    while True:
+        for key, _ in selector.select():
+            for event in key.fileobj.read():
+                if event.type == ecodes.EV_KEY and event.value == 1:
+                    if event.code in IGNORED_KEYS: continue
 
-                if emacs_focused:
-                    sound_key = emacs_key
-                else:
-                    sound_key = "ru" if check_x11_is_russian() else "en"
+                    if emacs_focused: sound_key = emacs_key
+                    else:
+                        sound_key = "ru" if check_x11_is_russian() else "en"
 
-                play_sound(sound_key)
+                        play_sound(sound_key)
+except KeyboardInterrupt: pass
+
 ######
 ## [Endnote]:
 ## 3. Optional: Avoid setxkbmap Resetting xxkb State on Focus Change
@@ -254,4 +262,4 @@ while True:
 #    subprocess.run(cmd, shell=True, stderr=subprocess.DEVNULL, check=False)
 
 ## You can pre-compile the script into bytecode if you want slightly faster startup:
-#    python3 -m py_compile ~/.local/bin/layout_sounds.py
+#    python3 -m py_compile ~/.local/bin/layoutSounds.py
