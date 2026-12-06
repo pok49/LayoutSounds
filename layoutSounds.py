@@ -6,6 +6,7 @@ import selectors
 import struct
 import subprocess
 import threading
+import time
 import wave
 import evdev
 from evdev import ecodes
@@ -50,65 +51,45 @@ IGNORED_KEYS = {
 }
 
 # --- 1. Zero-bloat PulseAudio Simple API playback (pre-loaded & scaled in RAM) ---
-pa = ctypes.cdll.LoadLibrary("libpulse-simple.so.0")
+import os
+import subprocess
+import wave
 
-class PASampleSpec(ctypes.Structure):
-    _fields_ = [
-        ("format", ctypes.c_int),
-        ("rate", ctypes.c_uint32),
-        ("channels", ctypes.c_uint8),
-    ]
+SHM_SOUND_DIR = "/dev/shm/kb_sounds"
+os.makedirs(SHM_SOUND_DIR, exist_ok=True)
 
-PA_SAMPLE_S16LE = 3
-PA_STREAM_PLAYBACK = 1
-pa.pa_simple_new.restype = ctypes.c_void_p
-
-def load_scaled_wav(path, scale):
-    with wave.open(path, "rb") as wf:
-        channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        rate = wf.getframerate()
+def prepare_shm_wav(src_path, dst_name, scale):
+    dst_path = os.path.join(SHM_SOUND_DIR, dst_name)
+    with wave.open(src_path, "rb") as wf:
+        params = wf.getparams()
         frames = wf.readframes(wf.getnframes())
 
-    if sampwidth != 2:
-        raise ValueError(f"Expected 16-bit WAV (sampwidth=2), got {sampwidth}")
+    if params.sampwidth != 2:
+        raise ValueError(f"Expected 16-bit WAV, got {params.sampwidth * 8}-bit")
 
-    samples = array.array("h")  # 'h' = signed 16-bit integer
+    samples = array.array("h")
     samples.frombytes(frames)
     scaled = array.array("h", (int(s * scale) for s in samples))
-    return (rate, channels, scaled.tobytes())
 
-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SOUNDS = {
-    "en": load_scaled_wav(EN_SOUND, VOLUMES["en"]),
-    "ru": load_scaled_wav(RU_SOUND, VOLUMES["ru"]),
-    "eo": load_scaled_wav(EO_SOUND, VOLUMES["eo"]),
+    with wave.open(dst_path, "wb") as out_wf:
+        out_wf.setparams(params)
+        out_wf.writeframes(scaled.tobytes())
+
+    return dst_path
+
+SOUNDS = {
+    "en": prepare_shm_wav(EN_SOUND, "en.wav", VOLUMES["en"]),
+    "ru": prepare_shm_wav(RU_SOUND, "ru.wav", VOLUMES["ru"]),
+    "eo": prepare_shm_wav(EO_SOUND, "eo.wav", VOLUMES["eo"]),
 }
 
-_stream_lock = threading.Lock()
-_streams = {}
-
-def _get_stream(rate, channels):
-    key = (rate, channels)
-    if key not in _streams:
-        spec = PASampleSpec(PA_SAMPLE_S16LE, rate, channels)
-        err = ctypes.c_int()
-        st = pa.pa_simple_new(
-            None, b"layout_sounds", PA_STREAM_PLAYBACK, None,
-            b"keypress", ctypes.byref(spec), None, None, ctypes.byref(err)
-        )
-        _streams[key] = ctypes.c_void_p(st) if st else None
-    return _streams[key]
-
-def _play_worker(rate, channels, frames):
-    with _stream_lock:
-        st = _get_stream(rate, channels)
-        if st:
-            err = ctypes.c_int()
-            pa.pa_simple_write(st, frames, len(frames), ctypes.byref(err))
-
 def play_sound(key):
-    rate, channels, frames = SOUNDS[key]
-    threading.Thread(target=_play_worker, args=(rate, channels, frames), daemon=True).start()
+    sound_file = SOUNDS.get(key, SOUNDS["en"])
+    subprocess.Popen(
+        ["paplay", sound_file],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 # --- 2. Direct libX11 binding for instantaneous XKB group reads/writes ---
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
@@ -148,7 +129,7 @@ def resolve_emacs_key():
             return "ru"
         if "e8" in im or "esperanto" in im:
             return "eo"
-    except FileNotFoundError:
+    except Exception:
         pass
     return "en"
 
@@ -198,7 +179,6 @@ def get_window_class(win_id):
     except Exception:
         return ""
 
-
 def get_window_class(win_id):
     if not win_id or not win_id.startswith("0x") or win_id == "0x0":
         return ""
@@ -212,6 +192,14 @@ def get_window_class(win_id):
     except Exception:
         return ""
 
+def parse_win_id(line):
+    for sep in ("=", "#"):
+        if sep in line:
+            wid = line.split(sep, 1)[1].strip()
+            if wid.startswith("0x"):
+                return wid
+    return ""
+
 def watch_active_window():
     global emacs_focused
     proc = subprocess.Popen(
@@ -222,22 +210,16 @@ def watch_active_window():
     )
     was_emacs = None
     for line in proc.stdout:
-        # Clean format with -notype: "_NET_ACTIVE_WINDOW = 0x1a00003"
-        if "=" not in line:
-            continue
-        win_id = line.split("=", 1)[1].strip()
-        if not win_id.startswith("0x") or win_id == "0x0":
+        win_id = parse_win_id(line)
+        if not win_id or win_id == "0x0":
             continue
 
         emacs_focused = "emacs" in get_window_class(win_id)
 
-        if emacs_focused != was_emacs:
-            set_xkb_options(BASE_OPTS if emacs_focused else NORMAL_OPTS)
-            if emacs_focused:
-                x11.XkbLockGroup(display, 0x0100, 0)
-                x11.XFlush(display)
-            was_emacs = emacs_focused # [Endnote]
-
+        if emacs_focused and not was_emacs:
+            x11.XkbLockGroup(display, 0x0100, 0)
+            x11.XFlush(display)
+        was_emacs = emacs_focused
 
 def check_x11_is_russian():
     state = XkbStateRec()
@@ -267,13 +249,23 @@ try:
         for key, _ in selector.select():
             for event in key.fileobj.read():
                 if event.type == ecodes.EV_KEY and event.value == 1:
-                    if event.code in IGNORED_KEYS: continue
+                    if event.code in IGNORED_KEYS:
+                        if event.code == ecodes.KEY_CAPSLOCK and emacs_focused:
+                            time.sleep(0.01)
+                            x11.XkbLockGroup(display, 0x0100, 0)
+                            x11.XFlush(display)
+                            subprocess.Popen(
+                                ["emacsclient", "-e", "(quail-sound-capslock-mode 'toggle)"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+                        continue
 
-                    if emacs_focused: sound_key = emacs_key
+                    if emacs_focused:
+                        sound_key = emacs_key
                     else:
                         sound_key = "ru" if check_x11_is_russian() else "en"
 
-                        play_sound(sound_key)
+                    play_sound(sound_key)
 except KeyboardInterrupt: pass
 
 ######
