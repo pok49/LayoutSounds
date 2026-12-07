@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import array
 import ctypes
 import os
@@ -13,24 +14,38 @@ from evdev import ecodes
 
 os.environ.setdefault("DISPLAY", ":0")
 
-# --- CUSTOMIZABLE PARAMETERS ---
-EN_SOUND = os.path.expanduser("~/Music/kb_sounds/en.wav")
-RU_SOUND = os.path.expanduser("~/Music/kb_sounds/ru.wav")
-EO_SOUND = os.path.expanduser("~/Music/kb_sounds/eo.wav")
+parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon.")
+
+# Audio & Volume parameters
+parser.add_argument("--sound-dir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
+parser.add_argument("--vol", type=float, default=None, help="Unified volume scale for all sounds")
+parser.add_argument("--vol-en", type=float, default=0.10, help="Volume for English/base layout (default: 0.10)")
+parser.add_argument("--vol-2", type=float, default=0.13, help="Volume for 2nd layout (default: 0.13)")
+parser.add_argument("--vol-3", type=float, default=0.15, help="Volume for 3rd Emacs layout (default: 0.15)")
+
+# Customizable 2nd & 3rd language sound names (without .wav)
+parser.add_argument("--lang-2", default="ru", help="2nd language sound name (default: ru)")
+parser.add_argument("--lang-3", default="eo", help="3rd Emacs language sound name (default: eo)")
+
+# Emacs Quail substring matchers (comma-separated)
+parser.add_argument(
+    "--im-2",
+    default="russian,cyrillic",
+    help="Comma-separated Quail substrings for 2nd language (default: russian,cyrillic)",
+)
+parser.add_argument(
+    "--im-3",
+    default="esperanto",
+    help="Comma-separated Quail substrings for 3rd language (default: esperanto)",
+)
+
+args = parser.parse_args()
 
 EMACS_IM_DIR = "/dev/shm"
 EMACS_IM_NAME = "emacs_im"
 EMACS_IM_FILE = os.path.join(EMACS_IM_DIR, EMACS_IM_NAME)
-
-# Individualized linear amplitude scaling (0.02 = subtle, 0.05 = soft, 0.15 = prominent)
-VOLUMES = {
-    "en": 0.10,  # Adjust English volume
-    "ru": 0.13,  # Adjust Russian volume
-    "eo": 0.15,  # Adjust Esperanto volume
-}
-
-BASE_OPTS = "grp_led:scroll,lv3:ralt_switch,altgr:latch,compose:sclk"
-NORMAL_OPTS = f"grp:shift_caps_switch,{BASE_OPTS}"
+SHM_SOUND_DIR = "/dev/shm/kb_sounds"
+os.makedirs(SHM_SOUND_DIR, exist_ok=True)
 
 IGNORED_KEYS = {
     ecodes.KEY_LEFTSHIFT,
@@ -50,14 +65,7 @@ IGNORED_KEYS = {
     ecodes.KEY_RIGHT,
 }
 
-# --- 1. Zero-bloat PulseAudio Simple API playback (pre-loaded & scaled in RAM) ---
-import os
-import subprocess
-import wave
-
-SHM_SOUND_DIR = "/dev/shm/kb_sounds"
-os.makedirs(SHM_SOUND_DIR, exist_ok=True)
-
+# 1. Define prepare_shm_wav BEFORE calling it
 def prepare_shm_wav(src_path, dst_name, scale):
     dst_path = os.path.join(SHM_SOUND_DIR, dst_name)
     with wave.open(src_path, "rb") as wf:
@@ -77,11 +85,20 @@ def prepare_shm_wav(src_path, dst_name, scale):
 
     return dst_path
 
-SOUNDS = {
-    "en": prepare_shm_wav(EN_SOUND, "en.wav", VOLUMES["en"]),
-    "ru": prepare_shm_wav(RU_SOUND, "ru.wav", VOLUMES["ru"]),
-    "eo": prepare_shm_wav(EO_SOUND, "eo.wav", VOLUMES["eo"]),
+LANGS = ("en", args.lang_2, args.lang_3)
+VOLUMES = {
+    "en": args.vol if args.vol is not None else args.vol_en,
+    args.lang_2: args.vol if args.vol is not None else args.vol_2,
+    args.lang_3: args.vol if args.vol is not None else args.vol_3,
 }
+
+SOUNDS = {
+    lang: prepare_shm_wav(os.path.join(args.sound_dir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
+    for lang in LANGS
+}
+
+IM_2_KEYWORDS = tuple(k.strip().lower() for k in args.im_2.split(",") if k.strip())
+IM_3_KEYWORDS = tuple(k.strip().lower() for k in args.im_3.split(",") if k.strip())
 
 def play_sound(key):
     sound_file = SOUNDS.get(key, SOUNDS["en"])
@@ -125,10 +142,10 @@ def resolve_emacs_key():
     try:
         with open(EMACS_IM_FILE, "r") as f:
             im = f.read().strip().lower()
-        if "russian" in im or "cyrillic" in im:
-            return "ru"
-        if "e8" in im or "esperanto" in im:
-            return "eo"
+        if any(k in im for k in IM_2_KEYWORDS):
+            return args.lang_2
+        if any(k in im for k in IM_3_KEYWORDS):
+            return args.lang_3
     except Exception:
         pass
     return "en"
@@ -153,31 +170,6 @@ def watch_emacs_im():
             offset += name_len
             if name == EMACS_IM_NAME:
                 emacs_key = resolve_emacs_key()
-
-def set_xkb_options(options):
-    subprocess.run(
-        [
-            "setxkbmap",
-            "-layout", "epo,ru",
-#            "-variant", ",phonetic",
-            "-option", "",
-            "-option", options,
-        ],
-        check=False,
-    )
-
-def get_window_class(win_id):
-    if not win_id or win_id == "0x0":
-        return ""
-    try:
-        out = subprocess.check_output(
-            ["xprop", "-id", win_id, "WM_CLASS"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        return out.lower()
-    except Exception:
-        return ""
 
 def get_window_class(win_id):
     if not win_id or not win_id.startswith("0x") or win_id == "0x0":
@@ -263,7 +255,8 @@ try:
                     if emacs_focused:
                         sound_key = emacs_key
                     else:
-                        sound_key = "ru" if check_x11_is_russian() else "en"
+                        sound_key = args.lang_2 if check_x11_is_russian() else "en"
+#                        sound_key = "ru" if check_x11_is_russian() else "en"
 
                     play_sound(sound_key)
 except KeyboardInterrupt: pass

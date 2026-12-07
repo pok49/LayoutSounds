@@ -4,14 +4,23 @@ A zero-latency, lightweight, event-driven Linux daemon that plays distinct keybo
 
 ## Features
 
-* **Layout-Specific Audio Feedback:** Plays distinct pre-scaled `.wav` sounds for English/Esperanto (`en.wav`), Russian (`ru.wav`), and Emacs Esperanto Quail (`eo.wav`).
+* **Layout-Specific Audio Feedback:** Plays distinct pre-scaled `.wav` sounds for English (`en.wav`) and two customizable secondary languages (defaults: `ru.wav` and Emacs `eo.wav`).
 * **Zero-Bloat Audio Pipeline:** Pre-scales 16-bit PCM `.wav` waveforms into `/dev/shm` (RAM disk) at startup using Python's built-in `wave` and `array` modules and triggers playback via `paplay`—no heavy multimedia dependencies (`pygame`, `numpy`) and zero SSD wear.
+* **Machine-Independent CLI Configuration:** Adjust per-language volume levels, custom sound names, and Emacs Quail keyword matchers directly via command-line flags in your window manager config without modifying the script.
 * **Event-Driven Architecture:** Uses Linux `evdev` + `selectors` for hardware key capture, `libX11` (`ctypes`) for instant XKB group reads, and kernel `inotify` watching `/dev/shm` for Emacs input method changes.
 * **Universal EWMH + Emacs Quail Integration:**
   * Tracks window focus via `xprop -spy` on `_NET_ACTIVE_WINDOW`, working identically across **i3wm**, **Openbox**, **Linux Mint Cinnamon**, **XFCE**, and **MATE**.
-  * Resets X11 back to the base Latin group (`Group 0`) when entering Emacs while letting `xxkb` preserve per-window Russian states across all other windows.
-  * Intercepts physical `CapsLock` presses inside Emacs to toggle an Emacs-only software uppercase minor mode via `emacsclient` without switching X11 to Russian or affecting terminals.
+  * Resets X11 back to the base English/Latin group (`Group 0`) when entering Emacs while letting `xxkb` preserve per-window secondary layout states across all other windows.
+  * Intercepts physical `CapsLock` presses inside Emacs to toggle an Emacs-only software uppercase minor mode (`quail-sound-capslock-mode`) via `emacsclient` without switching X11 to the secondary layout or affecting terminals.
 * **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`, `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`) and arrow keys so only typing keys produce sound.
+
+---
+
+## Repository Contents
+
+* **`layoutSounds.py`** — Background daemon capturing `evdev` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `/dev/shm`.
+* **`quail-sound.el`** — Standalone Emacs minor mode that broadcasts active Quail input methods (`C-\`) to `/dev/shm/emacs_im` and provides Emacs-only software `CapsLock`.
+* **`kb_sounds/`** — Ready-to-use 16-bit PCM `.wav` click samples (`en.wav`, `ru.wav`, `eo.wav`).
 
 ---
 
@@ -26,8 +35,8 @@ A zero-latency, lightweight, event-driven Linux daemon that plays distinct keybo
 │ i3/Openbox/Mint   │ ─────────────────────────► │  • Guards Emacs XKB group    │ ───────────────────────► PulseAudio / PipeWire
 └───────────────────┘                            │  • Reads XKB group (libX11)  │
                                                  │  • Watches /dev/shm/emacs_im │
-┌───────────────────┐  writes /dev/shm/emacs_im  │  • Toggles Emacs CAPS mode   │
-│   Emacs (Quail)   │ ◄────────────────────────► │                              │
+┌───────────────────┐   writes /dev/shm/emacs_im │  • Toggles Emacs CAPS mode   │
+│ Emacs (quail-sound)│ ◄────────────────────────► │                              │
 └───────────────────┘      via emacsclient       └──────────────────────────────┘
 ```
 
@@ -58,9 +67,9 @@ sudo usermod -aG input $USER
 ### 2. Prepare Sound Files
 Place three short 16-bit PCM `.wav` files (ideally 15–30 ms) in `~/Music/kb_sounds/`:
 
-* `~/Music/kb_sounds/en.wav`
-* `~/Music/kb_sounds/ru.wav`
-* `~/Music/kb_sounds/eo.wav`
+* `~/Music/kb_sounds/en.wav` (Base English / default layout)
+* `~/Music/kb_sounds/ru.wav` (2nd layout, customizable via `--lang-2`)
+* `~/Music/kb_sounds/eo.wav` (3rd Emacs Quail layout, customizable via `--lang-3`)
 
 #### Option A: Generate Minimal Synthesized Clicks (`sox`)
 If you do not have custom `.wav` samples yet, you can generate clean 16-bit PCM clicks using `sox` (`sudo apt install -y sox`):
@@ -73,12 +82,12 @@ sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/eo.wav synth 0.01
 ```
 
 #### Option B: Convert Existing `.wav` Files to Standard 16-Bit PCM
-Python's built-in `wave` module only supports standard PCM WAV headers (`format 1`). If your `.wav` files use `WAVE_FORMAT_EXTENSIBLE` (in order to avoid `wave.Error: unknown format: 65534`) or 24-bit/32-bit float audio, convert them with `sox` or `ffmpeg`:
+Python's built-in `wave` module only supports standard PCM WAV headers (`format 1`). If your `.wav` files use `WAVE_FORMAT_EXTENSIBLE` (in order to avoid `wave.Error: unknown format: 65534`) or 24-bit/32-bit float audio, convert them with `sox`:
 
 ```bash
 cd ~/Music/kb_sounds
 for f in en ru eo; do
-    sox "\${f}.wav" -b 16 -e signed-integer "\${f}_pcm.wav" && mv "\({f}_pcm.wav" "\){f}.wav"
+    sox "${f}.wav" -b 16 -e signed-integer "${f}_pcm.wav" && mv "${f}_pcm.wav" "${f}.wav"
 done
 ```
 
@@ -229,11 +238,38 @@ prefer managing layouts strictly via setxkbmap).
     **Super+F12** (or your preferred key combination).
 
 ### 6. Customization
-Edit the constants at the top of `layoutSounds.py` (`# CUSTOMIZE:` comments) and your WM autostart rules to tailor the setup:
 
- * **Volume Levels:** Edit the `VOLUMES` dictionary in `layoutSounds.py`
-   (0.02 = subtle, 0.05 = soft, 0.15 = prominent).
- * **Ignored Keys:** Add or remove `evdev.ecodes.KEY_*` constants
+#### 6.1. `layoutSounds.py` Command-Line Options
+
+`layoutSounds.py` accepts optional flags so you can keep the script unchanged across different machines and keyboards:
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--sound-dir PATH` | `~/Music/kb_sounds` | Directory containing `en.wav` and your secondary `.wav` files. |
+| `--vol FLOAT` | `None` | Unified linear volume scale for all layouts (overrides individual `--vol-*` flags). |
+| `--vol-en FLOAT` | `0.16` | Volume scale for the base English layout (`en.wav`). |
+| `--vol-2 FLOAT` | `0.12` | Volume scale for the 2nd layout (`<lang-2>.wav`). |
+| `--vol-3 FLOAT` | `0.20` | Volume scale for the 3rd Emacs layout (`<lang-3>.wav`). |
+| `--lang-2 NAME` | `ru` | Sound filename stem (without `.wav`) for the 2nd X11/Emacs layout. |
+| `--lang-3 NAME` | `eo` | Sound filename stem (without `.wav`) for the 3rd Emacs Quail layout. |
+| `--im-2 KEYWORDS` | `russian,cyrillic` | Comma-separated Emacs Quail substrings that trigger `<lang-2>.wav`. |
+| `--im-3 KEYWORDS` | `esperanto` | Comma-separated Emacs Quail substrings that trigger `<lang-3>.wav`. |
+
+
+#### 6.2. Example of Customization via Arguments
+
+* **Using different languages (e.g., English + German + French):**
+  ```bash
+~/.local/bin/layoutSounds.py --lang-2 de --lang-3 fr --im-2 "german" --im-3 "french" --vol 0.18
+  ```
+* **Using Print Screen as Compose on laptops without a Scroll Lock key:**
+Replace `compose:sclk` with `compose:prsc` in your WM's `setxkbmap` autostart command.
+
+#### 6.3. Other Customizations
+
+Edit some constants in `layoutSounds.py` (`# CUSTOMIZE` comments) and your WM autostart rules to tailor the setup:
+
+ * **Silencing additional keys:** Add or remove `evdev.ecodes.KEY_*` constants
    in `IGNORED_KEYS` to silence additional keys (e.g., `KEY_SPACE,
    KEY_BACKSPACE, KEY_TAB, KEY_ESC`). 
  * **Custom Quail Method Names:** Update `resolve_emacs_key()` if you use
