@@ -1,24 +1,24 @@
 # Layout Sounds (`layoutSounds.py`)
 
-A zero-latency, lightweight, event-driven Linux daemon that plays distinct keyboard click sounds depending on your active keyboard layout—seamlessly bridging **X11 (`setxkbmap` / `xxkb`)**, **i3wm / Openbox / Cinnamon**, and **Emacs Quail** input methods.
+A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct keyboard click sounds depending on your active keyboard layout—seamlessly bridging **X11 (`setxkbmap` / `xxkb`)**, **i3wm / Openbox / Cinnamon**, and **Emacs Quail** input methods.
 
 ## Features
 
 * **Layout-Specific Audio Feedback:** Plays distinct pre-scaled `.wav` sounds for English (`en.wav`) and two customizable secondary languages (defaults: `ru.wav` and Emacs `eo.wav`).
-* **Zero-Bloat Audio Pipeline:** Pre-scales 16-bit PCM `.wav` waveforms into `/dev/shm` (RAM disk) at startup using Python's built-in `wave` and `array` modules and triggers playback via `paplay`—no heavy multimedia dependencies (`pygame`, `numpy`) and zero SSD wear.
+* **Zero External Dependencies & Zero Bloat:** Uses only Python's standard library (`ctypes`, `wave`, `array`) together with pre-installed X11 libraries (`libX11`, `libXtst`) and `paplay`—no third-party Python packages (`pip`/`apt`), no `input` group privileges, and zero SSD wear (`/dev/shm` RAM caching).
 * **Machine-Independent CLI Configuration:** Adjust per-language volume levels, custom sound names, and Emacs Quail keyword matchers directly via command-line flags in your window manager config without modifying the script.
-* **Event-Driven Architecture:** Uses Linux `evdev` + `selectors` for hardware key capture, `libX11` (`ctypes`) for instant XKB group reads, and kernel `inotify` watching `/dev/shm` for Emacs input method changes.
+* **Event-Driven Architecture:** Uses X11 `XRecord` (`libXtst`) for non-blocking key capture, `libX11` for instant XKB group reads, and kernel `inotify` watching `/dev/shm` for Emacs input method changes.
 * **Universal EWMH + Emacs Quail Integration:**
   * Tracks window focus via `xprop -spy` on `_NET_ACTIVE_WINDOW`, working identically across **i3wm**, **Openbox**, **Linux Mint Cinnamon**, **XFCE**, and **MATE**.
   * Resets X11 back to the base English/Latin group (`Group 0`) when entering Emacs while letting `xxkb` preserve per-window secondary layout states across all other windows.
   * Intercepts physical `CapsLock` presses inside Emacs to toggle an Emacs-only software uppercase minor mode (`quail-sound-capslock-mode`) via `emacsclient` without switching X11 to the secondary layout or affecting terminals.
-* **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`, `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`) and arrow keys so only typing keys produce sound.
+* **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`, `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`), auto-repeat holds, and arrow keys so only individual typing keystrokes produce sound.
 
 ---
 
 ## Repository Contents
 
-* **`layoutSounds.py`** — Background daemon capturing `evdev` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `/dev/shm`.
+* **`layoutSounds.py`** — Background daemon capturing X11 `XRecord` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `/dev/shm`.
 * **`quail-sound.el`** — Standalone Emacs minor mode that broadcasts active Quail input methods (`C-\`) to `/dev/shm/emacs_im` and provides Emacs-only software `CapsLock`.
 * **`kb_sounds/`** — Ready-to-use 16-bit PCM `.wav` click samples (`en.wav`, `ru.wav`, `eo.wav`).
 
@@ -27,8 +27,8 @@ A zero-latency, lightweight, event-driven Linux daemon that plays distinct keybo
 ## Architecture Overview
 
 ```text
-┌───────────────────┐     evdev (/dev/input)     ┌──────────────────────────────┐
-│  Physical/USB KB  │ ─────────────────────────► │                              │
+┌───────────────────┐   X11 XRecord (libXtst)    ┌──────────────────────────────┐
+│    X11 Server     │ ─────────────────────────► │                              │
 └───────────────────┘                            │                              │
                                                  │       layoutSounds.py        │
 ┌───────────────────┐     EWMH (_NET_ACTIVE)     │                              │     paplay (/dev/shm)
@@ -36,7 +36,7 @@ A zero-latency, lightweight, event-driven Linux daemon that plays distinct keybo
 └───────────────────┘                            │  • Reads XKB group (libX11)  │
                                                  │  • Watches /dev/shm/emacs_im │
 ┌───────────────────┐   writes /dev/shm/emacs_im │  • Toggles Emacs CAPS mode   │
-│ Emacs (quail-sound)│ ◄────────────────────────► │                              │
+│Emacs (quail-sound)│ ◄────────────────────────► │                              │
 └───────────────────┘      via emacsclient       └──────────────────────────────┘
 ```
 
@@ -45,44 +45,29 @@ A zero-latency, lightweight, event-driven Linux daemon that plays distinct keybo
 ## Requirements
 
 * **OS / WM:** Linux under X11 (tested on Linux Mint with i3wm, Openbox)
-* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `x11-utils` (`xprop`), `pulseaudio-utils` (`paplay`), and `xxkb` (optional, for per-window X11 layout memory)
-* **Python 3 Dependency (`~200 KB`):**
-  ```bash
-  sudo apt update
-  sudo apt install -y python3-evdev
-  ```
+* **Python:** Python 3.8+ (standard library only; zero third-party packages required)
+* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `x11-utils` (`xprop`), `libxtst6` (`libXtst.so.6`), `pulseaudio-utils` (`paplay`), and `xxkb` (optional, for per-window X11 layout memory)
+
+---
+
+## Security & Privilege Model
+
+Unlike `evdev`-based keyboard daemons, `layoutSounds.py` uses the **X11 `XRecord` extension** (`libXtst`) within your active X11 session:
+* **No `root` or `input` group required:** You do not need to add your user to the `input` group (`usermod -aG input`), avoiding kernel-level `/dev/input/event*` exposure across virtual consoles (`TTY`) or elevated device permissions.
+* **Session-scoped:** Keystroke monitoring starts and stops strictly with your unprivileged X11 user session.
 
 ---
 
 ## Installation & Setup
 
-### 1. Grant Input Device Permissions
-Add your user to the `input` group so `evdev` can read `/dev/input/event*` without `sudo`:
+### 1. Prepare Sound Files
+Copy the included `kb_sounds/` directory to `~/Music/kb_sounds` (or point to it directly using `--sound-dir`):
 
 ```bash
-sudo usermod -aG input $USER
-```
-*(Log out and log back in—or reboot—for the group membership to take effect).*
-
-### 2. Prepare Sound Files
-Place three short 16-bit PCM `.wav` files (ideally 15–30 ms) in `~/Music/kb_sounds/`:
-
-* `~/Music/kb_sounds/en.wav` (Base English / default layout)
-* `~/Music/kb_sounds/ru.wav` (2nd layout, customizable via `--lang-2`)
-* `~/Music/kb_sounds/eo.wav` (3rd Emacs Quail layout, customizable via `--lang-3`)
-
-#### Option A: Generate Minimal Synthesized Clicks (`sox`)
-If you do not have custom `.wav` samples yet, you can generate clean 16-bit PCM clicks using `sox` (`sudo apt install -y sox`):
-
-```bash
-mkdir -p ~/Music/kb_sounds
-sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/en.wav synth 0.015 sine 1200 fade 0 0.015 0.010
-sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/ru.wav synth 0.020 sine 550 fade 0 0.020 0.015
-sox -n -r 44100 -b 16 -e signed-integer -c 1 ~/Music/kb_sounds/eo.wav synth 0.018 sine 850 fade 0 0.018 0.012
+cp -r kb_sounds ~/Music/
 ```
 
-#### Option B: Convert Existing `.wav` Files to Standard 16-Bit PCM
-Python's built-in `wave` module only supports standard PCM WAV headers (`format 1`). If your `.wav` files use `WAVE_FORMAT_EXTENSIBLE` (in order to avoid `wave.Error: unknown format: 65534`) or 24-bit/32-bit float audio, convert them with `sox`:
+*(Optional: If you want to replace the included samples with your own 16-bit PCM `.wav` files—`en.wav`, `ru.wav`, and `eo.wav`—generate synthesized clicks with `sox` or convert existing `.wav` files from `WAVE_FORMAT_EXTENSIBLE` (in order to avoid `wave.Error: unknown format: 65534`) to standard 16-bit PCM:)*
 
 ```bash
 cd ~/Music/kb_sounds
@@ -91,8 +76,8 @@ for f in en ru eo; do
 done
 ```
 
-### 3. Install the Daemon Script
-Save the daemon script to `~/.local/bin/layoutSounds.py` and make it executable:
+### 2. Install `layoutSounds.py`
+Copy `layoutSounds.py` to `~/.local/bin/` and make it executable:
 
 ```bash
 mkdir -p ~/.local/bin
@@ -102,8 +87,8 @@ chmod +x ~/.local/bin/layoutSounds.py
 
 ---
 
-### 4. Applications Configuration
-#### 4.1. xxkb (`~/.xxkbrc`)
+### 3. Applications Configuration
+#### 3.1. xxkb (`~/.xxkbrc`)
 This should be done for those using Emacs.
 
 Emacs has its own i18n system (the Quail input methods), which relies
@@ -117,7 +102,7 @@ XXkb.app_list.wm_class_class.alt_group1: Emacs
 XXkb.app_list.wm_class_class.ignore: Emacs
 ```
 
-#### 4.2. Emacs (`quail-sound.el`)
+#### 3.2. Emacs (`quail-sound.el`)
 Copy `quail-sound.el` from this repository into your Emacs load path
 (e.g., `~/.emacs.d/lisp/`) and enable `quail-sound-mode` in your
 `~/.emacs` or `~/.emacs.d/init.el`:
@@ -130,7 +115,9 @@ Copy `quail-sound.el` from this repository into your Emacs load path
 
 ---
 
-### 5. Window Manager/Desktop Environment Configuration
+### 4. Window Manager/Desktop Environment Configuration
+
+Because `layoutSounds.py` is 15 characters long, `pkill -x layoutSounds.py` matches the exact process name cleanly.
 
 Configure initial XKB options:
  * CapsLock for Latin/Esperanto,
@@ -138,12 +125,12 @@ Configure initial XKB options:
  * Scroll Lock key as Compose);
 start xxkb, and bind $mod+F12 to toggle typing sounds on/off.
 
-#### 5.1. i3wm (`~/.config/i3/config`)
+#### 4.1. i3wm (`~/.config/i3/config`)
 **Note** In some settings below the `epo` layout is my layout from
 <https://github.com/pok49/xkb-epo>. You’d probably rather use
 `us` or e.g. `za` — these will work just as well.
 ```bash
-# CUSTOMIZE: Adjust layouts, variants, and options (e.g., compose:prsc or compose:sclk)
+# CUSTOMIZE: Adjust layouts, variants, and Compose key (e.g., compose:prsc or compose:sclk)
 exec --no-startup-id setxkbmap \
     -layout "epo,ru" \         # you may prefer "us,ru" or "za,ru"
     -variant ",phonetic" \     # remove it if you prefer russian-computer
@@ -160,8 +147,8 @@ exec_always --no-startup-id sh -c "pkill -x layoutSounds.py; ~/.local/bin/layout
 bindsym $mod+F12 exec --no-startup-id sh -c "pkill -x layoutSounds.py || ~/.local/bin/layoutSounds.py"
 ```
 
-#### 5.2. Openbox
-##### 5.2.1. Openbox Autostart (`~/.config/openbox/autostart`)
+#### 4.2. Openbox
+##### 4.2.1. Openbox Autostart (`~/.config/openbox/autostart`)
 
 Openbox runs `~/.config/openbox/autostart` as a standard shell script
 on login, so trailing `&` symbols are required for background daemons.
@@ -181,7 +168,7 @@ setxkbmap \ # Here other arguments  than above; you may choose either, but same 
 # Start LayoutSounds daemon
 (sleep 2 && pkill -x layoutSounds.py; ~/.local/bin/layoutSounds.py) &
 ```
-##### 5.2.2. Toggle Hotkey in Openbox (`~/.config/openbox/rc.xml`)
+##### 4.2.2. Toggle Hotkey in Openbox (`~/.config/openbox/rc.xml`)
 Inside the <keyboard> section of `~/.config/openbox/rc.xml`, add a
 <keybind> for `W-F12` (`Super+F12`) to toggle typing sounds on and off:
 ```xml
@@ -193,14 +180,14 @@ Inside the <keyboard> section of `~/.config/openbox/rc.xml`, add a
 </keybind>
 ```
 
-#### 5.3. Linux Mint Cinnamon (Untested)
+#### 4.3. Linux Mint Cinnamon (Untested)
 You can configure Linux Mint Cinnamon using its built-in **Startup
 Applications** manager (or `~/.config/autostart/*.desktop` files) and
 **Keyboard Shortcuts** settings — no manual config-file hacking required.
 
-##### 5.3.1. Initial XKB Layout & Autostart (`~/.config/autostart/`)
+##### 4.3.1. Initial XKB Layout & Autostart (`~/.config/autostart/`)
 
-##### 5.3.1.1. XKB Layout & Options (`~/.config/autostart/xkb-custom.desktop`):
+##### 4.3.1.1. XKB Layout & Options (`~/.config/autostart/xkb-custom.desktop`):
 Create **`~/.config/autostart/xkb-custom.desktop`**:
 ```ini
 [Desktop Entry]
@@ -212,7 +199,7 @@ X-GNOME-Autostart-enabled=true
 (This is a simplified setxkbmap setting as compared to the above VM
 ones. You can use those more elaborate settings instead, if you wish.)
 
-##### 5.3.1.2. LayoutSounds Daemon (`~/.config/autostart/layoutSounds.desktop`):
+##### 4.3.1.2. LayoutSounds Daemon (`~/.config/autostart/layoutSounds.desktop`):
 Create ~/.config/autostart/layoutSounds.desktop:
 ```ini
 [Desktop Entry]
@@ -226,7 +213,7 @@ System **Settings → Keyboard → Layouts**, so xxkb is usually unnecessary
 under Cinnamon — disable Cinnamon's built-in layout indicator if you
 prefer managing layouts strictly via setxkbmap).
 
-##### 5.3.2. Toggle Hotkey in Cinnamon
+##### 4.3.2. Toggle Hotkey in Cinnamon
 
  1. Open **System Settings → Keyboard → Shortcuts → Custom Shortcuts**.
  2. Click **Add custom shortcut**.
@@ -237,9 +224,9 @@ prefer managing layouts strictly via setxkbmap).
  4. Click the newly added entry under **Keyboard bindings** and press
     **Super+F12** (or your preferred key combination).
 
-### 6. Customization
+### 5. Customization
 
-#### 6.1. `layoutSounds.py` Command-Line Options
+#### 5.1. `layoutSounds.py` Command-Line Options
 
 `layoutSounds.py` accepts optional flags so you can keep the script unchanged across different machines and keyboards:
 
@@ -256,7 +243,7 @@ prefer managing layouts strictly via setxkbmap).
 | `--im-3 KEYWORDS` | `esperanto` | Comma-separated Emacs Quail substrings that trigger `<lang-3>.wav`. |
 
 
-#### 6.2. Example of Customization via Arguments
+#### 5.2. Example of Customization via Arguments
 
 * **Using different languages (e.g., English + German + French):**
   ```bash

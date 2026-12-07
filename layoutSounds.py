@@ -3,20 +3,17 @@ import argparse
 import array
 import ctypes
 import os
-import selectors
+import signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 import struct
 import subprocess
 import threading
 import time
 import wave
-import evdev
-from evdev import ecodes
 
 os.environ.setdefault("DISPLAY", ":0")
 
-parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon.")
-
-# Audio & Volume parameters
+parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon (X11 XRecord).")
 parser.add_argument("--sound-dir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
 parser.add_argument("--vol", type=float, default=None, help="Unified volume scale for all sounds")
 parser.add_argument("--vol-en", type=float, default=0.10, help="Volume for English/base layout (default: 0.10)")
@@ -47,25 +44,8 @@ EMACS_IM_FILE = os.path.join(EMACS_IM_DIR, EMACS_IM_NAME)
 SHM_SOUND_DIR = "/dev/shm/kb_sounds"
 os.makedirs(SHM_SOUND_DIR, exist_ok=True)
 
-IGNORED_KEYS = {
-    ecodes.KEY_LEFTSHIFT,
-    ecodes.KEY_RIGHTSHIFT,
-    ecodes.KEY_LEFTCTRL,
-    ecodes.KEY_RIGHTCTRL,
-    ecodes.KEY_LEFTALT,
-    ecodes.KEY_RIGHTALT,
-    ecodes.KEY_LEFTMETA,
-    ecodes.KEY_RIGHTMETA,
-    ecodes.KEY_COMPOSE,
-    ecodes.KEY_SYSRQ,
-    ecodes.KEY_CAPSLOCK,
-    ecodes.KEY_UP,
-    ecodes.KEY_DOWN,
-    ecodes.KEY_LEFT,
-    ecodes.KEY_RIGHT,
-}
-
-# 1. Define prepare_shm_wav BEFORE calling it
+# 1. Pre-scale 16-bit PCM WAV files into /dev/shm (RAM disk)
+#    (Define prepare_shm_wav BEFORE calling it)
 def prepare_shm_wav(src_path, dst_name, scale):
     dst_path = os.path.join(SHM_SOUND_DIR, dst_name)
     with wave.open(src_path, "rb") as wf:
@@ -108,14 +88,22 @@ def play_sound(key):
         stderr=subprocess.DEVNULL,
     )
 
-# --- 2. Direct libX11 binding for instantaneous XKB group reads/writes ---
+# 2. Direct libX11 + libXtst (XRecord) bindings
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+xtst = ctypes.cdll.LoadLibrary("libXtst.so.6")
+
 x11.XInitThreads()
 x11.XOpenDisplay.restype = ctypes.c_void_p
-display_ptr = x11.XOpenDisplay(None)
-if not display_ptr:
-    raise RuntimeError("Could not open X11 display")
-display = ctypes.c_void_p(display_ptr)
+x11.XKeycodeToKeysym.restype = ctypes.c_ulong
+x11.XKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int]
+
+ctrl_ptr = x11.XOpenDisplay(None)
+data_ptr = x11.XOpenDisplay(None)
+if not ctrl_ptr or not data_ptr:
+    raise RuntimeError("Could not open X11 displays")
+
+ctrl_dpy = ctypes.c_void_p(ctrl_ptr)
+data_dpy = ctypes.c_void_p(data_ptr)
 
 class XkbStateRec(ctypes.Structure):
     _fields_ = [
@@ -134,6 +122,22 @@ class XkbStateRec(ctypes.Structure):
         ("compat_lookup_mods", ctypes.c_ubyte),
         ("ptr_buttons", ctypes.c_ushort),
     ]
+
+# X11 KeySyms for modifier, navigation, and CapsLock keys
+CAPSLOCK_KEYSYM = 0xFFE5
+IGNORED_KEYSYMS = {
+    0xFFE1, 0xFFE2,  # Shift_L, Shift_R
+    0xFFE3, 0xFFE4,  # Control_L, Control_R
+    0xFFE7, 0xFFE8,  # Meta_L, Meta_R
+    0xFFE9, 0xFFEA,  # Alt_L, Alt_R
+    0xFFEB, 0xFFEC,  # Super_L, Super_R
+    0xFE03,          # ISO_Level3_Shift (AltGr)
+    0xFF20,          # Multi_key (Compose)
+    0xFF61,          # Print / SysRq
+    0xFF14,          # Scroll_Lock
+    0xFF7F,          # Num_Lock
+    0xFF51, 0xFF52, 0xFF53, 0xFF54,  # Left, Up, Right, Down
+}
 
 emacs_focused = False
 emacs_key = "en"
@@ -156,7 +160,6 @@ def watch_emacs_im():
 
     libc = ctypes.cdll.LoadLibrary("libc.so.6")
     fd = libc.inotify_init()
-    # 0x00000008 = IN_CLOSE_WRITE, 0x00000080 = IN_MOVED_TO (Emacs writes atomically via rename)
     libc.inotify_add_watch(fd, EMACS_IM_DIR.encode(), 0x00000008 | 0x00000080)
 
     header_size = struct.calcsize("iIII")
@@ -185,7 +188,7 @@ def get_window_class(win_id):
         return ""
 
 def parse_win_id(line):
-    for sep in ("=", "#"):
+    for sep in ("#", "="):
         if sep in line:
             wid = line.split(sep, 1)[1].strip()
             if wid.startswith("0x"):
@@ -195,7 +198,7 @@ def parse_win_id(line):
 def watch_active_window():
     global emacs_focused
     proc = subprocess.Popen(
-        ["xprop", "-spy", "-notype", "-root", "_NET_ACTIVE_WINDOW"],
+        ["stdbuf", "-oL", "xprop", "-spy", "-root", "_NET_ACTIVE_WINDOW"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -209,70 +212,142 @@ def watch_active_window():
         emacs_focused = "emacs" in get_window_class(win_id)
 
         if emacs_focused and not was_emacs:
-            x11.XkbLockGroup(display, 0x0100, 0)
-            x11.XFlush(display)
+            x11.XkbLockGroup(ctrl_dpy, 0x0100, 0)
+            x11.XFlush(ctrl_dpy)
         was_emacs = emacs_focused
 
-def check_x11_is_russian():
+def check_x11_is_secondary():
     state = XkbStateRec()
-    x11.XkbGetState(display, 0x0100, ctypes.byref(state))
+    x11.XkbGetState(ctrl_dpy, 0x0100, ctypes.byref(state))
     return state.locked_group == 1
 
-def get_keyboards():
-    keyboards = []
-    for path in evdev.list_devices():
-        dev = evdev.InputDevice(path)
-        caps = dev.capabilities()
-        if ecodes.EV_KEY in caps:
-            keys = caps[ecodes.EV_KEY]
-            if ecodes.KEY_A in keys and ecodes.KEY_CAPSLOCK in keys:
-                keyboards.append(dev)
-    return keyboards
+# 3. XRecord structures and event callback
+class XRecordRange8(ctypes.Structure):
+    _fields_ = [("first", ctypes.c_ubyte), ("last", ctypes.c_ubyte)]
+
+class XRecordRange16(ctypes.Structure):
+    _fields_ = [("first", ctypes.c_ushort), ("last", ctypes.c_ushort)]
+
+class XRecordExtRange(ctypes.Structure):
+    _fields_ = [
+        ("ext_major", XRecordRange8),
+        ("ext_minor", XRecordRange16),
+    ]
+
+class XRecordRange(ctypes.Structure):
+    _fields_ = [
+        ("core_requests", XRecordRange8),
+        ("core_replies", XRecordRange8),
+        ("ext_requests", XRecordExtRange),
+        ("ext_replies", XRecordExtRange),
+        ("delivered_events", XRecordRange8),
+        ("device_events", XRecordRange8),
+        ("errors", XRecordRange8),
+        ("client_started", ctypes.c_bool),
+        ("client_died", ctypes.c_bool),
+    ]
+
+class XRecordInterceptData(ctypes.Structure):
+    _fields_ = [
+        ("id_base", ctypes.c_ulong),
+        ("server_time", ctypes.c_ulong),
+        ("client_seq", ctypes.c_ulong),
+        ("category", ctypes.c_int),
+        ("client_swapped", ctypes.c_bool),
+        ("data", ctypes.POINTER(ctypes.c_ubyte)),
+        ("data_len", ctypes.c_ulong),
+    ]
+
+XRecordFromServer = 0
+XRecordAllClients = 3
+KeyPress = 2
+KeyRelease = 3
+
+xtst.XRecordAllocRange.restype = ctypes.POINTER(XRecordRange)
+xtst.XRecordCreateContext.restype = ctypes.c_ulong
+xtst.XRecordCreateContext.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_ulong),
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.POINTER(XRecordRange)),
+    ctypes.c_int,
+]
+xtst.XRecordEnableContext.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_ulong,
+    ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(XRecordInterceptData)),
+    ctypes.c_void_p,
+]
+xtst.XRecordFreeData.argtypes = [ctypes.POINTER(XRecordInterceptData)]
+
+pressed_keycodes = set()
+
+@ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(XRecordInterceptData))
+def handle_xrecord_event(_, hook_ptr):
+    hook = hook_ptr.contents
+    try:
+        if hook.category != XRecordFromServer or not hook.data:
+            return
+
+        event_type = hook.data[0] & 0x7F
+        keycode = hook.data[1]
+
+        if event_type == KeyRelease:
+            pressed_keycodes.discard(keycode)
+            return
+
+        if event_type == KeyPress:
+            # Ignore X11 auto-repeat keystrokes while key is held down
+            if keycode in pressed_keycodes:
+                return
+            pressed_keycodes.add(keycode)
+
+            keysym = x11.XKeycodeToKeysym(ctrl_dpy, keycode, 0)
+
+            # 0xFFE5 = Caps_Lock, 0xFE0C = ISO_First_Group (mapped by grp:shift_caps_switch)
+            if keysym in (CAPSLOCK_KEYSYM, 0xFE0C):
+                if emacs_focused:
+                    time.sleep(0.01)
+                    x11.XkbLockGroup(ctrl_dpy, 0x0100, 0)
+                    x11.XFlush(ctrl_dpy)
+                    subprocess.Popen(
+                        ["emacsclient", "-e", "(quail-sound-capslock-mode 'toggle)"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                return
+
+            if keysym in IGNORED_KEYSYMS:
+                return
+
+            if emacs_focused:
+                sound_key = emacs_key
+            else:
+                sound_key = args.lang_2 if check_x11_is_secondary() else "en"
+
+            play_sound(sound_key)
+    finally:
+        xtst.XRecordFreeData(hook_ptr)
 
 threading.Thread(target=watch_emacs_im, daemon=True).start()
 threading.Thread(target=watch_active_window, daemon=True).start()
 
-selector = selectors.DefaultSelector()
-for kb in get_keyboards():
-    selector.register(kb, selectors.EVENT_READ)
+rec_range = xtst.XRecordAllocRange()
+rec_range.contents.device_events.first = KeyPress
+rec_range.contents.device_events.last = KeyRelease
+
+clients = (ctypes.c_ulong * 1)(XRecordAllClients)
+ctx = xtst.XRecordCreateContext(data_dpy, 0, clients, 1, ctypes.byref(rec_range), 1)
+if not ctx:
+    raise RuntimeError("Could not create XRecord context")
 
 try:
-    while True:
-        for key, _ in selector.select():
-            for event in key.fileobj.read():
-                if event.type == ecodes.EV_KEY and event.value == 1:
-                    if event.code in IGNORED_KEYS:
-                        if event.code == ecodes.KEY_CAPSLOCK and emacs_focused:
-                            time.sleep(0.01)
-                            x11.XkbLockGroup(display, 0x0100, 0)
-                            x11.XFlush(display)
-                            subprocess.Popen(
-                                ["emacsclient", "-e", "(quail-sound-capslock-mode 'toggle)"],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
-                        continue
+    xtst.XRecordEnableContext(data_dpy, ctx, handle_xrecord_event, None)
+except KeyboardInterrupt:
+    pass
 
-                    if emacs_focused:
-                        sound_key = emacs_key
-                    else:
-                        sound_key = args.lang_2 if check_x11_is_russian() else "en"
-#                        sound_key = "ru" if check_x11_is_russian() else "en"
 
-                    play_sound(sound_key)
-except KeyboardInterrupt: pass
-
-######
-## [Endnote]:
-## 3. Optional: Avoid setxkbmap Resetting xxkb State on Focus Change
-#
-## If you notice that setxkbmap in watch_i3_focus() occasionally causes
-## xxkb to forget a background window's Russian state when you switch
-## into Emacs, replace set_xkb_options with xkbcomp. Compiling the XKB
-## map directly preserves xxkb's internal group state untouched:
-#
-#def set_xkb_options(options):
-#    cmd = f'setxkbmap -layout "us,ru" -option "" -option "{options}" -print | xkbcomp - $DISPLAY'
-#    subprocess.run(cmd, shell=True, stderr=subprocess.DEVNULL, check=False)
 
 ## You can pre-compile the script into bytecode if you want slightly faster startup:
 #    python3 -m py_compile ~/.local/bin/layoutSounds.py
