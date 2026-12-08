@@ -4,7 +4,6 @@ import array
 import ctypes
 import os
 import signal
-signal.signal(signal.SIGINT, signal.SIG_DFL)
 import struct
 import subprocess
 import threading
@@ -12,6 +11,7 @@ import time
 import wave
 
 os.environ.setdefault("DISPLAY", ":0")
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon (X11 XRecord).")
 parser.add_argument("--sound-dir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
@@ -38,14 +38,21 @@ parser.add_argument(
 
 args = parser.parse_args()
 
-EMACS_IM_DIR = "/dev/shm"
+# Sanitize language filenames against path traversal
+args.lang_2 = os.path.basename(args.lang_2)
+args.lang_3 = os.path.basename(args.lang_3)
+
+# Private per-user runtime directory in RAM (mode 0700)
+RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/dev/shm/layoutSounds-{os.getuid()}"
+os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
+
+EMACS_IM_DIR = RUNTIME_DIR
 EMACS_IM_NAME = "emacs_im"
 EMACS_IM_FILE = os.path.join(EMACS_IM_DIR, EMACS_IM_NAME)
-SHM_SOUND_DIR = "/dev/shm/kb_sounds"
-os.makedirs(SHM_SOUND_DIR, exist_ok=True)
+SHM_SOUND_DIR = os.path.join(RUNTIME_DIR, "kb_sounds")
+os.makedirs(SHM_SOUND_DIR, mode=0o700, exist_ok=True)
 
-# 1. Pre-scale 16-bit PCM WAV files into /dev/shm (RAM disk)
-#    (Define prepare_shm_wav BEFORE calling it)
+# 1. Pre-scale 16-bit PCM WAV files into private RAM directory
 def prepare_shm_wav(src_path, dst_name, scale):
     dst_path = os.path.join(SHM_SOUND_DIR, dst_name)
     with wave.open(src_path, "rb") as wf:
@@ -88,7 +95,7 @@ def play_sound(key):
         stderr=subprocess.DEVNULL,
     )
 
-# 2. Direct libX11 + libXtst (XRecord) bindings
+# 2. Direct libX11 + libXtst (XRecord) bindings with explicit C signatures
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 xtst = ctypes.cdll.LoadLibrary("libXtst.so.6")
 
@@ -96,14 +103,6 @@ x11.XInitThreads()
 x11.XOpenDisplay.restype = ctypes.c_void_p
 x11.XKeycodeToKeysym.restype = ctypes.c_ulong
 x11.XKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int]
-
-ctrl_ptr = x11.XOpenDisplay(None)
-data_ptr = x11.XOpenDisplay(None)
-if not ctrl_ptr or not data_ptr:
-    raise RuntimeError("Could not open X11 displays")
-
-ctrl_dpy = ctypes.c_void_p(ctrl_ptr)
-data_dpy = ctypes.c_void_p(data_ptr)
 
 class XkbStateRec(ctypes.Structure):
     _fields_ = [
@@ -122,6 +121,21 @@ class XkbStateRec(ctypes.Structure):
         ("compat_lookup_mods", ctypes.c_ubyte),
         ("ptr_buttons", ctypes.c_ushort),
     ]
+
+x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+x11.XkbLockGroup.restype = ctypes.c_int
+x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(XkbStateRec)]
+x11.XkbGetState.restype = ctypes.c_int
+x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XFlush.restype = ctypes.c_int
+
+ctrl_ptr = x11.XOpenDisplay(None)
+data_ptr = x11.XOpenDisplay(None)
+if not ctrl_ptr or not data_ptr:
+    raise RuntimeError("Could not open X11 displays")
+
+ctrl_dpy = ctypes.c_void_p(ctrl_ptr)
+data_dpy = ctypes.c_void_p(data_ptr)
 
 # X11 KeySyms for modifier, navigation, and CapsLock keys
 CAPSLOCK_KEYSYM = 0xFFE5
@@ -159,6 +173,10 @@ def watch_emacs_im():
     emacs_key = resolve_emacs_key()
 
     libc = ctypes.cdll.LoadLibrary("libc.so.6")
+    libc.inotify_init.restype = ctypes.c_int
+    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    libc.inotify_add_watch.restype = ctypes.c_int
+
     fd = libc.inotify_init()
     libc.inotify_add_watch(fd, EMACS_IM_DIR.encode(), 0x00000008 | 0x00000080)
 
@@ -346,8 +364,6 @@ try:
     xtst.XRecordEnableContext(data_dpy, ctx, handle_xrecord_event, None)
 except KeyboardInterrupt:
     pass
-
-
 
 ## You can pre-compile the script into bytecode if you want slightly faster startup:
 #    python3 -m py_compile ~/.local/bin/layoutSounds.py

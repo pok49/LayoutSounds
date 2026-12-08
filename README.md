@@ -5,11 +5,11 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 ## Features
 
 * **Layout-Specific Audio Feedback:** Plays distinct pre-scaled `.wav` sounds for English (`en.wav`) and two customizable secondary languages (defaults: `ru.wav` and Emacs `eo.wav`).
-* **Zero External Dependencies & Zero Bloat:** Uses only Python's standard library (`ctypes`, `wave`, `array`) together with pre-installed X11 libraries (`libX11`, `libXtst`) and `paplay`—no third-party Python packages (`pip`/`apt`), no `input` group privileges, and zero SSD wear (`/dev/shm` RAM caching).
+* **Zero External Dependencies & Zero Bloat:** Uses only Python's standard library (`ctypes`, `wave`, `array`) together with pre-installed X11 libraries (`libX11`, `libXtst`) and `paplay`—no third-party Python packages (`pip`/`apt`), no `input` group privileges, and zero SSD wear (`$XDG_RUNTIME_DIR` RAM caching).
 * **Machine-Independent CLI Configuration:** Adjust per-language volume levels, custom sound names, and Emacs Quail keyword matchers directly via command-line flags in your window manager config without modifying the script.
-* **Event-Driven Architecture:** Uses X11 `XRecord` (`libXtst`) for non-blocking key capture, `libX11` for instant XKB group reads, and kernel `inotify` watching `/dev/shm` for Emacs input method changes.
+* **Event-Driven Architecture:** Uses X11 `XRecord` (`libXtst`) for non-blocking key capture, `libX11` for instant XKB group reads, and kernel `inotify` watching `$XDG_RUNTIME_DIR/emacs_im` for Emacs input method changes.
 * **Universal EWMH + Emacs Quail Integration:**
-  * Tracks window focus via `xprop -spy` on `_NET_ACTIVE_WINDOW`, working identically across **i3wm**, **Openbox**, **Linux Mint Cinnamon**, **XFCE**, and **MATE**.
+  * Tracks window focus via `stdbuf -oL xprop -spy` on `_NET_ACTIVE_WINDOW`, working identically across **i3wm**, **Openbox**, **Linux Mint Cinnamon**, **XFCE**, and **MATE**.
   * Resets X11 back to the base English/Latin group (`Group 0`) when entering Emacs while letting `xxkb` preserve per-window secondary layout states across all other windows.
   * Intercepts physical `CapsLock` presses inside Emacs to toggle an Emacs-only software uppercase minor mode (`quail-sound-capslock-mode`) via `emacsclient` without switching X11 to the secondary layout or affecting terminals.
 * **Silent Navigation & Modifiers:** Filters out modifier keys (`Shift`, `Ctrl`, `Alt`, `Super`, `Compose`, `CapsLock`), auto-repeat holds, and arrow keys so only individual typing keystrokes produce sound.
@@ -18,8 +18,8 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 
 ## Repository Contents
 
-* **`layoutSounds.py`** — Background daemon capturing X11 `XRecord` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `/dev/shm`.
-* **`quail-sound.el`** — Standalone Emacs minor mode that broadcasts active Quail input methods (`C-\`) to `/dev/shm/emacs_im` and provides Emacs-only software `CapsLock`.
+* **`layoutSounds.py`** — Background daemon capturing X11 `XRecord` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `$XDG_RUNTIME_DIR`.
+* **`quail-sound.el`** — Standalone Emacs minor mode that broadcasts active Quail input methods (`C-\`) to `$XDG_RUNTIME_DIR/emacs_im` and provides Emacs-only software `CapsLock`.
 * **`kb_sounds/`** — Ready-to-use 16-bit PCM `.wav` click samples (`en.wav`, `ru.wav`, `eo.wav`).
 
 ---
@@ -31,22 +31,25 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 │    X11 Server     │ ─────────────────────────► │                              │
 └───────────────────┘                            │                              │
                                                  │       layoutSounds.py        │
-┌───────────────────┐     EWMH (_NET_ACTIVE)     │                              │     paplay (/dev/shm)
-│ i3/Openbox/Mint   │ ─────────────────────────► │  • Guards Emacs XKB group    │ ───────────────────────► PulseAudio / PipeWire
+┌───────────────────┐     EWMH (_NET_ACTIVE)     │                              │   paplay ($XDG_RUNTIME_DIR)
+│ i3/Openbox/Mint   │ ─────────────────────────► │  • Guards Emacs XKB group    │ ───────────────────────────► PulseAudio / PipeWire
 └───────────────────┘                            │  • Reads XKB group (libX11)  │
-                                                 │  • Watches /dev/shm/emacs_im │
-┌───────────────────┐   writes /dev/shm/emacs_im │  • Toggles Emacs CAPS mode   │
+                                                 │  • Watches emacs_im (inotify)│
+┌───────────────────┐     writes emacs_im        │  • Toggles Emacs CAPS mode   │
 │Emacs (quail-sound)│ ◄────────────────────────► │                              │
 └───────────────────┘      via emacsclient       └──────────────────────────────┘
-```
 
 ---
 
 ## Requirements
 
 * **OS / WM:** Linux under X11 (tested on Linux Mint with i3wm, Openbox)
-* **Python:** Python 3.8+ (standard library only; zero third-party packages required)
-* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `x11-utils` (`xprop`), `libxtst6` (`libXtst.so.6`), `pulseaudio-utils` (`paplay`), and `xxkb` (optional, for per-window X11 layout memory)
+* **Python:** Python 3.8+ (standard library only;
+  zero third-party packages required)
+* **System Utilities:** `x11-xkb-utils` (`setxkbmap`), `x11-utils`
+  (`xprop`), coreutils (`stdbuf`), `libxtst6` (`libXtst.so.6`),
+  `pulseaudio-utils` (`paplay`), and `xxkb` (optional, for per-window
+  X11 layout memory)
 
 ---
 
@@ -54,6 +57,7 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 
 Unlike `evdev`-based keyboard daemons, `layoutSounds.py` uses the **X11 `XRecord` extension** (`libXtst`) within your active X11 session:
 * **No `root` or `input` group required:** You do not need to add your user to the `input` group (`usermod -aG input`), avoiding kernel-level `/dev/input/event*` exposure across virtual consoles (`TTY`) or elevated device permissions.
+* **Private per-user RAM storage:** Runtime files (`emacs_im` and pre-scaled `.wav` clips) are stored in `$XDG_RUNTIME_DIR` (`/run/user/$UID`, mode 0700), preventing symlink or pre-creation attacks on shared machines.
 * **Session-scoped:** Keystroke monitoring starts and stops strictly with your unprivileged X11 user session.
 
 ---

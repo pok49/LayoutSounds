@@ -18,7 +18,11 @@
   "Integration between Emacs Quail input methods and layoutSounds.py."
   :group 'i18n)
 
-(defcustom quail-sound-im-file "/dev/shm/emacs_im"
+(defcustom quail-sound-im-file
+  (expand-file-name
+   "emacs_im"
+   (or (getenv "XDG_RUNTIME_DIR")
+       (format "/dev/shm/layoutSounds-%d" (user-uid))))
   "RAM-backed file path where the active Quail input method name is written."
   :type 'file
   :group 'quail-sound)
