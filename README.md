@@ -242,7 +242,7 @@ prefer managing layouts strictly via setxkbmap).
  2. Click **Add custom shortcut**.
  3. Set **Name** to Toggle LayoutSounds and **Command** to:
     ```bash
-    ~/.local/bin/layoutSounds-vol.py"
+    ~/.local/bin/layoutSounds-vol.py
     ```
  4. Click the newly added entry under **Keyboard bindings** and press
     **Super+F12** (or your preferred key combination).
