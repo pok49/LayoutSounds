@@ -15,10 +15,11 @@ signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon (X11 XRecord).")
 parser.add_argument("--soundDir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
-parser.add_argument("--vol", type=float, default=None, help="Unified volume scale for all sounds")
-parser.add_argument("--volEN", type=float, default=0.10, help="Volume for English/base layout (default: 0.10)")
-parser.add_argument("--vol2", type=float, default=0.13, help="Volume for 2nd layout (default: 0.13)")
-parser.add_argument("--vol3", type=float, default=0.15, help="Volume for 3rd Emacs layout (default: 0.15)")
+
+parser.add_argument("--vol", type=int, default=None, help="Unified volume percentage 0-100 for all sounds")
+parser.add_argument("--volEN", type=int, default=16, help="Volume percentage for English layout (default: 16)")
+parser.add_argument("--vol2", type=int, default=12, help="Volume percentage for 2nd layout (default: 12)")
+parser.add_argument("--vol3", type=int, default=20, help="Volume percentage for 3rd Emacs layout (default: 20)")
 
 # Customizable 2nd & 3rd language sound names (without .wav)
 parser.add_argument("--lang2", default="ru", help="2nd language sound name (default: ru)")
@@ -74,6 +75,9 @@ def prepare_shm_wav(src_path, dst_name, scale):
     os.replace(tmp_path, dst_path)
     return dst_path
 
+#XX LANGS = ("en", args.lang2, args.lang3)
+
+
 LANGS = ("en", args.lang2, args.lang3)
 VOLUMES = {
     "en": args.vol if args.vol is not None else args.volEN,
@@ -82,7 +86,7 @@ VOLUMES = {
 }
 
 SOUNDS = {
-    lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
+    lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang] / 100.0)
     for lang in LANGS
 }
 
@@ -91,7 +95,7 @@ VOL_CONF_FILE = os.path.join(RUNTIME_DIR, "volumes.conf")
 def save_volumes_conf():
     with open(VOL_CONF_FILE, "w") as f:
         for lang in LANGS:
-            f.write(f"{lang}={VOLUMES[lang]:.2f}\n")
+            f.write(f"{lang}={VOLUMES[lang]}\n")
 
 def reload_volumes(signum=None, frame=None):
     global SOUNDS
@@ -101,9 +105,9 @@ def reload_volumes(signum=None, frame=None):
                 if "=" in line:
                     k, v = line.strip().split("=", 1)
                     if k in VOLUMES:
-                        VOLUMES[k] = max(0.0, min(2.0, float(v)))
+                        VOLUMES[k] = max(0, min(200, int(float(v))))
         SOUNDS = {
-            lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
+            lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang] / 100.0)
             for lang in LANGS
         }
     except Exception:
