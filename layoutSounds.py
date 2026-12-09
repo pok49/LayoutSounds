@@ -14,24 +14,24 @@ os.environ.setdefault("DISPLAY", ":0")
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 parser = argparse.ArgumentParser(description="Layout-aware keyboard click daemon (X11 XRecord).")
-parser.add_argument("--sound-dir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
+parser.add_argument("--soundDir", default=os.path.expanduser("~/Music/kb_sounds"), help="Directory with WAV files")
 parser.add_argument("--vol", type=float, default=None, help="Unified volume scale for all sounds")
-parser.add_argument("--vol-en", type=float, default=0.10, help="Volume for English/base layout (default: 0.10)")
-parser.add_argument("--vol-2", type=float, default=0.13, help="Volume for 2nd layout (default: 0.13)")
-parser.add_argument("--vol-3", type=float, default=0.15, help="Volume for 3rd Emacs layout (default: 0.15)")
+parser.add_argument("--volEN", type=float, default=0.10, help="Volume for English/base layout (default: 0.10)")
+parser.add_argument("--vol2", type=float, default=0.13, help="Volume for 2nd layout (default: 0.13)")
+parser.add_argument("--vol3", type=float, default=0.15, help="Volume for 3rd Emacs layout (default: 0.15)")
 
 # Customizable 2nd & 3rd language sound names (without .wav)
-parser.add_argument("--lang-2", default="ru", help="2nd language sound name (default: ru)")
-parser.add_argument("--lang-3", default="eo", help="3rd Emacs language sound name (default: eo)")
+parser.add_argument("--lang2", default="ru", help="2nd language sound name (default: ru)")
+parser.add_argument("--lang3", default="eo", help="3rd Emacs language sound name (default: eo)")
 
 # Emacs Quail substring matchers (comma-separated)
 parser.add_argument(
-    "--im-2",
+    "--im2",
     default="russian,cyrillic",
     help="Comma-separated Quail substrings for 2nd language (default: russian,cyrillic)",
 )
 parser.add_argument(
-    "--im-3",
+    "--im3",
     default="esperanto",
     help="Comma-separated Quail substrings for 3rd language (default: esperanto)",
 )
@@ -39,8 +39,8 @@ parser.add_argument(
 args = parser.parse_args()
 
 # Sanitize language filenames against path traversal
-args.lang_2 = os.path.basename(args.lang_2)
-args.lang_3 = os.path.basename(args.lang_3)
+args.lang2 = os.path.basename(args.lang2)
+args.lang3 = os.path.basename(args.lang3)
 
 # Private per-user runtime directory in RAM (mode 0700)
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or f"/dev/shm/layoutSounds-{os.getuid()}"
@@ -55,6 +55,7 @@ os.makedirs(SHM_SOUND_DIR, mode=0o700, exist_ok=True)
 # 1. Pre-scale 16-bit PCM WAV files into private RAM directory
 def prepare_shm_wav(src_path, dst_name, scale):
     dst_path = os.path.join(SHM_SOUND_DIR, dst_name)
+    tmp_path = dst_path + ".tmp"
     with wave.open(src_path, "rb") as wf:
         params = wf.getparams()
         frames = wf.readframes(wf.getnframes())
@@ -66,28 +67,57 @@ def prepare_shm_wav(src_path, dst_name, scale):
     samples.frombytes(frames)
     scaled = array.array("h", (int(s * scale) for s in samples))
 
-    with wave.open(dst_path, "wb") as out_wf:
+    with wave.open(tmp_path, "wb") as out_wf:
         out_wf.setparams(params)
         out_wf.writeframes(scaled.tobytes())
 
+    os.replace(tmp_path, dst_path)
     return dst_path
 
-LANGS = ("en", args.lang_2, args.lang_3)
+LANGS = ("en", args.lang2, args.lang3)
 VOLUMES = {
-    "en": args.vol if args.vol is not None else args.vol_en,
-    args.lang_2: args.vol if args.vol is not None else args.vol_2,
-    args.lang_3: args.vol if args.vol is not None else args.vol_3,
+    "en": args.vol if args.vol is not None else args.volEN,
+    args.lang2: args.vol if args.vol is not None else args.vol2,
+    args.lang3: args.vol if args.vol is not None else args.vol3,
 }
 
 SOUNDS = {
-    lang: prepare_shm_wav(os.path.join(args.sound_dir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
+    lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
     for lang in LANGS
 }
 
-IM_2_KEYWORDS = tuple(k.strip().lower() for k in args.im_2.split(",") if k.strip())
-IM_3_KEYWORDS = tuple(k.strip().lower() for k in args.im_3.split(",") if k.strip())
+VOL_CONF_FILE = os.path.join(RUNTIME_DIR, "volumes.conf")
+
+def save_volumes_conf():
+    with open(VOL_CONF_FILE, "w") as f:
+        for lang in LANGS:
+            f.write(f"{lang}={VOLUMES[lang]:.2f}\n")
+
+def reload_volumes(signum=None, frame=None):
+    global SOUNDS
+    try:
+        with open(VOL_CONF_FILE, "r") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.strip().split("=", 1)
+                    if k in VOLUMES:
+                        VOLUMES[k] = max(0.0, min(2.0, float(v)))
+        SOUNDS = {
+            lang: prepare_shm_wav(os.path.join(args.soundDir, f"{lang}.wav"), f"{lang}.wav", VOLUMES[lang])
+            for lang in LANGS
+        }
+    except Exception:
+        pass
+
+save_volumes_conf()
+signal.signal(signal.SIGUSR1, reload_volumes)
+
+IM_2_KEYWORDS = tuple(k.strip().lower() for k in args.im2.split(",") if k.strip())
+IM_3_KEYWORDS = tuple(k.strip().lower() for k in args.im3.split(",") if k.strip())
 
 def play_sound(key):
+    if VOLUMES.get(key, VOLUMES["en"]) <= 0.0:
+        return
     sound_file = SOUNDS.get(key, SOUNDS["en"])
     subprocess.Popen(
         ["paplay", sound_file],
@@ -161,9 +191,9 @@ def resolve_emacs_key():
         with open(EMACS_IM_FILE, "r") as f:
             im = f.read().strip().lower()
         if any(k in im for k in IM_2_KEYWORDS):
-            return args.lang_2
+            return args.lang2
         if any(k in im for k in IM_3_KEYWORDS):
-            return args.lang_3
+            return args.lang3
     except Exception:
         pass
     return "en"
@@ -342,7 +372,7 @@ def handle_xrecord_event(_, hook_ptr):
             if emacs_focused:
                 sound_key = emacs_key
             else:
-                sound_key = args.lang_2 if check_x11_is_secondary() else "en"
+                sound_key = args.lang2 if check_x11_is_secondary() else "en"
 
             play_sound(sound_key)
     finally:

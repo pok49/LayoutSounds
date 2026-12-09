@@ -38,7 +38,7 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 ┌───────────────────┐     writes emacs_im        │  • Toggles Emacs CAPS mode   │
 │Emacs (quail-sound)│ ◄────────────────────────► │                              │
 └───────────────────┘      via emacsclient       └──────────────────────────────┘
-
+```
 ---
 
 ## Requirements
@@ -246,6 +246,11 @@ prefer managing layouts strictly via setxkbmap).
 | `--im-2 KEYWORDS` | `russian,cyrillic` | Comma-separated Emacs Quail substrings that trigger `<lang-2>.wav`. |
 | `--im-3 KEYWORDS` | `esperanto` | Comma-separated Emacs Quail substrings that trigger `<lang-3>.wav`. |
 
+**Volume Calibration Tip:* Output levels vary widely across hardware,
+ALSA mixers, and .wav samples. Start with a high test value like
+`--vol 0.9` to verify audibility (`~/.local/bin/layoutSounds.py --vol 0.9`),
+then tune individual languages (`--volEN`, `--vol2`, `--vol3`) down to a
+comfortable level and/or adjust them live via W-F12.
 
 #### 5.2. Example of Customization via Arguments
 
