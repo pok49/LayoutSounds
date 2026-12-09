@@ -6,7 +6,7 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 
 * **Layout-Specific Audio Feedback:** Plays distinct pre-scaled `.wav` sounds for English (`en.wav`) and two customizable secondary languages (defaults: `ru.wav` and Emacs `eo.wav`).
 * **Zero External Python Dependencies & Zero Bloat:** Uses only Python's standard library (`ctypes`, `wave`, `array`, `tkinter`) together with pre-installed X11 libraries (`libX11`, `libXtst`) and `paplay`—no third-party Python packages (`pip`/`apt`), no `zenity`, no `input` group privileges, and zero SSD wear (`$XDG_RUNTIME_DIR` RAM caching).
-* **Live On-the-Fly Volume & Mute Control:** Adjust per-language volume percentages (`0`–`100`, where `0` mutes) immediately via the compact `layoutSoundsVol.py` dialog (`W-F12` / `$mod+F12`), regenerating RAM `.wav` files atomically via `SIGUSR1` without restarting the daemon.
+* **Live On-the-Fly Volume & Mute Control:** Adjust per-language volume percentages (`0`–`100`, where `0` mutes) immediately via the compact `layoutSounds-vol.py` dialog (`W-F12` / `$mod+F12`), regenerating RAM `.wav` files atomically via `SIGUSR1` without restarting the daemon.
 * **Event-Driven Architecture:** Uses X11 `XRecord` (`libXtst`) for non-blocking key capture, `libX11` for instant XKB group reads, and kernel `inotify` watching `$XDG_RUNTIME_DIR/emacs_im` for Emacs input method changes.
 * **Universal EWMH + Emacs Quail Integration:**
   * Tracks window focus via `stdbuf -oL xprop -spy` on
@@ -21,7 +21,7 @@ A zero-latency, zero-dependency, event-driven Linux daemon that plays distinct k
 ## Repository Contents
 
 * **`layoutSounds.py`** — Background daemon capturing X11 `XRecord` keystrokes, monitoring XKB layout state and active window focus, and playing cached `.wav` clicks from `$XDG_RUNTIME_DIR`.
-* **`layoutSoundsVol.py`** — Compact, centered `tkinter` dialog script for viewing and updating per-language volume percentages (`0`–`100`, `0` = mute) on the fly via `SIGUSR1`.
+* **`layoutSounds-vol.py`** — Compact, centered `tkinter` dialog script for viewing and updating per-language volume percentages (`0`–`100`, `0` = mute) on the fly via `SIGUSR1`.
 * **`quail-sound.el`** — Standalone Emacs minor mode that broadcasts active Quail input methods (`C-\`) to `$XDG_RUNTIME_DIR/emacs_im` and provides Emacs-only software `CapsLock`.
 * **`kb_sounds/`** — Ready-to-use 16-bit PCM `.wav` click samples (`en.wav`, `ru.wav`, `eo.wav`).
 
@@ -79,13 +79,13 @@ for f in en ru eo; do
 done
 ```
 
-### 2. Install `layoutSounds.py` and `layoutSoundsVol.py`
+### 2. Install `layoutSounds.py` and `layoutSounds-vol.py`
 Copy both scripts to `~/.local/bin/` and make them executable:
 
 ```bash
 mkdir -p ~/.local/bin
-cp layoutSounds.py layoutSoundsVol.py ~/.local/bin/
-chmod +x ~/.local/bin/layoutSounds.py ~/.local/bin/layoutSoundsVol.py
+cp layoutSounds.py layoutSounds-vol.py ~/.local/bin/
+chmod +x ~/.local/bin/layoutSounds.py ~/.local/bin/layoutSounds-vol.py
 ```
 
 ---
@@ -96,7 +96,7 @@ This should be done for those using Emacs.
 
 Emacs has its own i18n system (the Quail input methods), which relies
 on the ASCII interpretation of the ASCII keys by OS (it is unusable
-under an XSysten Russian layout). Thus we use **xxkb** in order to
+under an XSystem Russian layout). Thus we use **xxkb** in order to
 prevent overriding Emacs's Latin base state. Add this to its
 configuration file `~/.xxkbrc`:
 ```properties
@@ -148,7 +148,7 @@ exec_always --no-startup-id sh -c "pkill -x layoutSounds.py; ~/.local/bin/layout
 
 # CUSTOMIZE: Change $mod+F12 to your preferred hotkey
 # Open compact live volume & mute dialog:
-bindsym $mod+F12 exec --no-startup-id sh -c "pkill -x layoutSounds.py || ~/.local/bin/layoutSounds.py"
+bindsym $mod+F12 exec  --no-startup-id ~/.local/bin/layoutSounds.py
 ```
 
 #### 4.2. Openbox
@@ -204,7 +204,7 @@ setxkbmap \
 Add to `~/.fluxbox/keys`:
 ```text
 # Open live volume & mute dialog on Win+F12
-Mod4 F12 :Exec ~/.local/bin/layoutSoundsVol.py
+Mod4 F12 :Exec ~/.local/bin/layoutSounds-vol.py
 ```
 
 #### 4.4. Linux Mint Cinnamon (Untested)
@@ -244,6 +244,8 @@ prefer managing layouts strictly via setxkbmap).
     ```bash
     ~/.local/bin/layoutSounds-vol.py
     ```
+    (Replace “`~/.local/bin/`” with the expanded path to where you have
+     put `layoutSounds-vol.py`; note that Cinnamon is unable to expand `~`)
  4. Click the newly added entry under **Keyboard bindings** and press
     **Super+F12** (or your preferred key combination).
 
@@ -265,13 +267,13 @@ prefer managing layouts strictly via setxkbmap).
 | `--im2 KEYWORDS` | `russian,cyrillic` | Comma-separated Emacs Quail substrings that trigger `<lang2>.wav`. |
 | `--im3 KEYWORDS` | `esperanto` | Comma-separated Emacs Quail substrings that trigger `<lang3>.wav`. |
 
-> **Volume Calibration Tip:** Output levels vary significantly across hardware, ALSA mixers, and `.wav` samples. When setting up on a new machine, test with a high initial percentage such as `--vol 90` (`~/.local/bin/layoutSounds.py --vol 90 &`) to confirm audibility, then tune individual languages down or adjust them live with `W-F12` (`layoutSoundsVol.py`).
+> **Volume Calibration Tip:** Output levels vary significantly across hardware, ALSA mixers, and `.wav` samples. When setting up on a new machine, test with a high initial percentage such as `--vol 90` (`~/.local/bin/layoutSounds.py --vol 90 &`) to confirm audibility, then tune individual languages down or adjust them live with `W-F12` (`layoutSounds-vol.py`).
 
 #### 5.2. Example of Customization via Arguments
 
 * **Using different languages (e.g., English + German + French):**
   ```bash
-~/.local/bin/layoutSounds.py --lang-2 de --lang-3 fr --im-2 "german" --im-3 "french" --vol 18
+~/.local/bin/layoutSounds.py --lang2 de --lang3 fr --im2 "german" --im3 "french" --vol 18
   ```
 * **Using Print Screen as Compose on laptops without a Scroll Lock key:**
 Replace `compose:sclk` with `compose:prsc` in your WM's `setxkbmap` autostart command.
@@ -281,33 +283,9 @@ Replace `compose:sclk` with `compose:prsc` in your WM's `setxkbmap` autostart co
 Edit some constants inside `layoutSounds.py` (`# CUSTOMIZE` comments) and
 your WM autostart rules to tailor the setup:
 
- * **Silencing additional keys:** Add or remove `evdev.ecodes.KEY_*` constants
+ * **Silencing additional keys:** Add or remove the constants
    in `IGNORED_KEYS` to silence additional keys (e.g., `KEY_SPACE,
    KEY_BACKSPACE, KEY_TAB, KEY_ESC`). 
 
-The user-configurable settings are marked with # CUSTOMIZE: in the code blocks.
-
-| Parameter         | Location                     | Default                            | Common Alternatives                                         |
-|:------------------|:-----------------------------|:-----------------------------------|:------------------------------------------------------------|
-| Compose Key       | BASE_OPTS, i3/config         | compose:sclk (Scroll Lock)         | compose:menu                                                |
-| Layouts&Variants  | set_xkb_options(), i3/config | "epo,ru" / ",phonetic"             | "us,ru" / "," (Standard QWERTY+ЙЦУКЕН)                      |
-| Layout Switchers  | NORMAL_OPTS, i3/config       | grp:shift_caps_switch              | grp:alt_shift_toggle, grp:caps_toggle, grp:win_space_toggle |
-| LED Indicator     | BASE_OPTS, i3/config         | grp_led:scroll (ScrollLock LED)    | grp_led:caps, grp_led:num                                   |
-| Volume Levels     | VOLUMES in layoutSounds.py   | 3 – 5                              | 1 (barely audible) to 20 (loud)                             |
-| Silent Keys       | IGNORED_KEYS in layout_sound | s.py	Modifiers + Arrow keys     | Add KEY_SPACE, KEY_BACKSPACE, KEY_TAB, KEY_ESC              |
-| Emacs Quail Names | resolve_emacs_key()          | "russian", "cyrillic", "esperanto" | Add custom method substrings (e.g., "rfc1345")              |
-| Mute Hotkey       | ~/.config/i3/config          | $mod+F12                           | $mod+Shift+m, XF86AudioMute                                 |
-
-
-| Parameter | Location | Default | Common Alternatives |
-| :--- | :--- | :--- | :--- |
-| **Sound Paths** | `EN_SOUND`, `RU_SOUND`, `EO_SOUND` | `~/Music/kb_sounds/*.wav` | Any 16-bit PCM `.wav` file paths |
-| **Volume Levels** | `VOLUMES` in `layoutSounds.py` | `15` – `30` | `5` (subtle) to `50` (loud) |
-| **Compose Key** | WM `setxkbmap` autostart | `compose:sclk` (Scroll Lock) | `compose:prsc` (Print Screen), `compose:ralt` (Right Alt) |
-| **Layouts & Variants** | WM `setxkbmap` autostart | `"epo,ru"` / `",phonetic"` | `"us,ru"` / `","` (Standard QWERTY + ЯВЕРТЫ/ЙЦУКЕН) |
-| **Layout Switcher** | WM `setxkbmap` autostart | `grp:shift_caps_switch` | `grp:alt_shift_toggle`, `grp:caps_toggle`, `grp:win_space_toggle` |
-| LED Indicator | WM setxkbmap autostart | grp_led:scroll (Scroll Lock LED) | grp_led:caps, grp_led:num |
-| Silent Keys | IGNORED_KEYS in layoutSounds.py | Modifiers + Arrow keys | Add KEY_SPACE, KEY_BACKSPACE, KEY_TAB, KEY_ESC |
-| Emacs Quail Names | resolve_emacs_key() | "russian", "cyrillic", "esperanto" | Add custom method substrings (e.g., "rfc1345") |
-| Mute Hotkey | WM keybindings | $mod+F12 / W-F12 | $mod+Shift+m, XF86AudioMute |
+The user-configurable settings are marked with `# CUSTOMIZE:` in the code blocks.
 
